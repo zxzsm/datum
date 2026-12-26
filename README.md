@@ -31,7 +31,7 @@ npm run build      # 发布构建（bundle.active=false，产物为未打包 exe
 
 - 发布产物：`src-tauri/target/release/datum-design-system.exe`。前端资源编译时嵌入 exe，修改 `ui/` 后需重新构建；开发模式直接读取 `ui/` 源文件。
 - 前端无框架、无构建链；可直接用浏览器打开 `ui/index.html` 预览界面（静态演示数据，不连数据库）。
-- 语法检查：`node --check ui/workbench.js`、`cargo check --manifest-path src-tauri/Cargo.toml`。
+- 语法检查：`node --check ui/workbench.js`、`node --check ui/app.js`，并逐个检查 `ui/workbench/*.js`（PowerShell：`Get-ChildItem ui/workbench -Filter *.js | ForEach-Object { node --check $_.FullName }`）；后端：`cargo check --manifest-path src-tauri/Cargo.toml`。
 
 ## 数据源配置
 
@@ -81,17 +81,37 @@ npm run build      # 发布构建（bundle.active=false，产物为未打包 exe
 
 ```text
 src-tauri/
-  src/main.rs          Rust 后端：全部 Tauri 命令（查询/事务/元数据/编辑/改表/导出/配置）
+  src/main.rs          Tauri 应用入口：注册状态与全部命令，关闭 WebView2 默认右键菜单
+  src/db.rs            数据源配置读写、连接池、测试连接与库/表/列元数据查询
+  src/query.rs         控制台 SQL 执行（普通/只读）、语句切分与停止查询
+  src/tx.rs            手动事务会话（独占连接；开启、执行、提交、回滚、启动清理）
+  src/table.rs         表数据读取与编辑（元数据、分页行、列筛选值、批量提交）
+  src/export.rs        全表导出会话（只读事务快照、分批读取）
+  src/alter.rs         改表：列级 ALTER 校验、dry-run 预览与执行
   Cargo.toml           Tauri 2、sqlx（mysql/chrono/rust_decimal/json）、serde
   tauri.conf.json      frontendDist=../ui，bundle 关闭
 ui/
-  index.html           工作台页面与弹窗
+  index.html           工作台页面与弹窗；按固定顺序加载经典脚本
   workbench.css        四主题 × 三密度样式
-  workbench.js         前端主逻辑
+  workbench.js         前端入口：初始化 IIFE、数据源对话框、Monaco 引导
+  workbench/           前端业务模块（经典脚本，按下列顺序加载，无构建链）
+    core.js            常量、静态演示数据、全局状态与 DOM 引用
+    tree.js            对象树渲染、懒加载、真实数据源与刷新
+    tabs.js            控制台标签页（新建/切换/关闭/脏标记）
+    table.js           表数据页签：分页网格、单元格编辑、加行/删行/NULL、提交回滚
+    export.js          结果集与表数据导出（CSV / JSON / SQL INSERT，含全表导出）
+    editor.js          SQL 保存与历史、Monaco 编辑器/主题/补全、语句切分与格式化
+    table-controls.js  表数据排序、WHERE / 列筛选与工具条操作
+    results.js         结果集页签与网格、输出/执行计划、语义带、事务提交/回滚
+    query.js           前端模拟执行与真实 Tauri 查询执行（含 EXPLAIN、停止）
+    ui.js              通知、布局面板、主题与密度、命令分发、浮层菜单、快捷键、命令面板
+    session.js         工作台会话恢复（localStorage）与遗留手动事务清理
+    ddl.js             新建数据库 / 新建表 DDL 表单与 SQL 预览
+    alter.js           改表（列级 ALTER）表单与 SQL 预览
   app.js               Toast、命令总线、命令面板
   lib/vendor/monaco/   本地 Monaco 编辑器
 scripts/dev.mjs        dev:cdp 启动器
 datasources.json       本机数据源配置（已忽略，不入库）
 ```
 
-后端命令集中在 `src-tauri/src/main.rs`，前端逻辑集中在 `ui/workbench.js`。
+后端按职责拆分为 `src-tauri/src/` 下的 7 个 Rust 模块，`main.rs` 只负责应用入口与命令注册；前端为无构建链的经典脚本，由 `ui/index.html` 按固定顺序加载：`app.js` → Monaco `loader.js` → `ui/workbench/` 下 13 个业务模块（core、tree、tabs、table、export、editor、table-controls、results、query、ui、session、ddl、alter）→ 入口 `ui/workbench.js`（初始化、数据源对话框、Monaco 引导）。
