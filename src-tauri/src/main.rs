@@ -1,20 +1,18 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod alter;
-mod db;
-mod export;
-mod query;
-mod table;
-mod tx;
-
-use std::collections::HashMap;
-use std::sync::Mutex;
+mod commands;
+mod config;
+mod driver;
+mod dto;
+mod error;
+mod registry;
+mod service;
 
 fn main() {
     tauri::Builder::default()
-        .manage(query::QueryState(Mutex::new(query::QueryCtl::default())))
-        .manage(tx::TxState(Mutex::new(HashMap::new())))
-        .manage(export::ExportState(Mutex::new(HashMap::new())))
+        .manage(service::query::QueryState::new())
+        .manage(service::tx::TxState::new())
+        .manage(service::export::ExportState::new())
         .setup(|app| {
             /* 右键菜单修复：WebView2 默认英文菜单盖住自绘菜单（tauri 不透传 wry 的
             with_default_context_menus），经官方平台钩子 with_webview 直接关掉。 */
@@ -35,28 +33,28 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            db::load_datasources,
-            db::save_datasources,
-            db::test_connection,
-            db::list_databases,
-            db::list_tables,
-            db::list_columns,
-            query::run_query,
-            query::run_readonly_query,
-            tx::tx_open,
-            tx::tx_query,
-            tx::tx_commit,
-            tx::tx_rollback,
-            tx::tx_reset_all,
-            query::cancel_query,
-            table::table_meta,
-            table::table_rows,
-            table::table_values,
-            table::table_apply_edits,
-            alter::alter_table,
-            export::table_export_open,
-            export::table_export_fetch,
-            export::table_export_close
+            commands::datasource::load_datasources,
+            commands::datasource::save_datasources,
+            commands::datasource::test_connection,
+            commands::datasource::list_databases,
+            commands::datasource::list_tables,
+            commands::datasource::list_columns,
+            commands::query::run_query,
+            commands::query::run_readonly_query,
+            commands::tx::tx_open,
+            commands::tx::tx_query,
+            commands::tx::tx_commit,
+            commands::tx::tx_rollback,
+            commands::tx::tx_reset_all,
+            commands::query::cancel_query,
+            commands::table::table_meta,
+            commands::table::table_rows,
+            commands::table::table_values,
+            commands::table::table_apply_edits,
+            commands::alter::alter_table,
+            commands::export::table_export_open,
+            commands::export::table_export_fetch,
+            commands::export::table_export_close
         ])
         .run(tauri::generate_context!())
         .expect("error while running Datum Design System");

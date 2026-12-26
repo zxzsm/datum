@@ -81,13 +81,30 @@ npm run build      # 发布构建（bundle.active=false，产物为未打包 exe
 
 ```text
 src-tauri/
-  src/main.rs          Tauri 应用入口：注册状态与全部命令，关闭 WebView2 默认右键菜单
-  src/db.rs            数据源配置读写、连接池、测试连接与库/表/列元数据查询
-  src/query.rs         控制台 SQL 执行（普通/只读）、语句切分与停止查询
-  src/tx.rs            手动事务会话（独占连接；开启、执行、提交、回滚、启动清理）
-  src/table.rs         表数据读取与编辑（元数据、分页行、列筛选值、批量提交）
-  src/export.rs        全表导出会话（只读事务快照、分批读取）
-  src/alter.rs         改表：列级 ALTER 校验、dry-run 预览与执行
+  src/main.rs          Tauri 应用入口：注册进程状态与全部命令，关闭 WebView2 默认右键菜单
+  src/error.rs         统一错误类型 AppError（线上仍序列化为字符串）与文案包装
+  src/dto.rs           跨层与线协议 DTO（数据源、连接规格、结果集、表元数据、编辑、改表、导出、驱动请求）
+  src/config.rs        datasources.json 路径定位与读写
+  src/registry.rs      驱动注册表：按注册键返回驱动句柄
+  src/commands/        薄命令层：只收参、构造连接规格并转交 service（Tauri 命令属性只在这里）
+    datasource.rs      load_datasources / save_datasources / test_connection / list_databases / list_tables / list_columns
+    query.rs           run_query / run_readonly_query / cancel_query
+    tx.rs              tx_open / tx_query / tx_commit / tx_rollback / tx_reset_all
+    table.rs           table_meta / table_rows / table_values / table_apply_edits
+    alter.rs           alter_table
+    export.rs          table_export_open / table_export_fetch / table_export_close
+  src/service/         与数据库方言无关的编排、会话关闭保障与产品策略
+    mod.rs             连接规格构造、打开会话、关闭保障；测试连接与库/表/列元数据编排
+    query.rs           QueryState 取消标志、逐句执行循环、自动/只读查询流程与失败文案包装
+    tx.rs              手动事务注册表、连接存活校验、提交/回滚/整体清理
+    table.rs           表数据分页/筛选值/批量编辑的入参钳制与编排
+    alter.rs           列级改表编排
+    export.rs          导出会话注册表、600s 空闲回收、分批读取与关闭保障
+  src/driver/
+    mod.rs             驱动/会话/取消/导出 trait（RPITIT）与枚举句柄转发
+    mysql/             当前唯一的 MySQL 驱动：连接与会话（mod/conn）、词法切分与守卫（lexer）、
+                       类型解码与 BIGINT 字符串化（codec）、元数据（meta）、SQL 校验/生成纯函数（sql）、
+                       查询执行（query）、表数据读写与编辑（table）、改表（alter）、全表导出（export）
   Cargo.toml           Tauri 2、sqlx（mysql/chrono/rust_decimal/json）、serde
   tauri.conf.json      frontendDist=../ui，bundle 关闭
 ui/
@@ -114,4 +131,4 @@ scripts/dev.mjs        dev:cdp 启动器
 datasources.json       本机数据源配置（已忽略，不入库）
 ```
 
-后端按职责拆分为 `src-tauri/src/` 下的 7 个 Rust 模块，`main.rs` 只负责应用入口与命令注册；前端为无构建链的经典脚本，由 `ui/index.html` 按固定顺序加载：`app.js` → Monaco `loader.js` → `ui/workbench/` 下 13 个业务模块（core、tree、tabs、table、export、editor、table-controls、results、query、ui、session、ddl、alter）→ 入口 `ui/workbench.js`（初始化、数据源对话框、Monaco 引导）。
+后端按职责分层为 `src-tauri/src/` 下的 `commands/`（薄命令）、`service/`（方言无关编排与关闭保障）、`driver/`（`driver/mod.rs` 定义驱动/会话/取消/导出 trait 与枚举句柄，当前仅 `driver/mysql/` 一个 MySQL 驱动实现）以及 `error.rs`、`dto.rs`、`config.rs`、`registry.rs`；`main.rs` 只负责应用入口、状态注册与命令注册。前端为无构建链的经典脚本，由 `ui/index.html` 按固定顺序加载：`app.js` → Monaco `loader.js` → `ui/workbench/` 下 13 个业务模块（core、tree、tabs、table、export、editor、table-controls、results、query、ui、session、ddl、alter）→ 入口 `ui/workbench.js`（初始化、数据源对话框、Monaco 引导）。
