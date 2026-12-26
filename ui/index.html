@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light" data-density="standard">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Datum 工作台原型 · Datum Design System v1.1</title>
+<link rel="stylesheet" href="workbench.css">
+</head>
+<body>
+<div class="wb-app" id="wbApp">
+
+  <svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+    <symbol id="i-chev-right" viewBox="0 0 16 16"><path d="M6 3.5 10.5 8 6 12.5"/></symbol>
+    <symbol id="i-chev-down" viewBox="0 0 16 16"><path d="M3.5 6 8 10.5 12.5 6"/></symbol>
+    <symbol id="i-kebab" viewBox="0 0 16 16"><g fill="currentColor" stroke="none"><circle cx="8" cy="3.4" r="1.05"/><circle cx="8" cy="8" r="1.05"/><circle cx="8" cy="12.6" r="1.05"/></g></symbol>
+    <symbol id="i-minus" viewBox="0 0 16 16"><path d="M3.5 8h9"/></symbol>
+    <symbol id="i-close" viewBox="0 0 16 16"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></symbol>
+    <symbol id="i-max" viewBox="0 0 16 16"><rect x="3.6" y="4.4" width="8.8" height="7.8" rx="1.3"/></symbol>
+    <symbol id="i-locate" viewBox="0 0 16 16"><circle cx="8" cy="8" r="3.9"/><path d="M8 1.6v2M8 12.4v2M1.6 8h2M12.4 8h2"/></symbol>
+    <symbol id="i-expand" viewBox="0 0 16 16"><path d="M5 5.2 8 2.2l3 3M5 10.8l3 3 3-3"/></symbol>
+    <symbol id="i-collapse" viewBox="0 0 16 16"><path d="M5 2.4 8 5.4l3-3M5 13.6l3-3 3 3"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3.2v9.6M3.2 8h9.6"/></symbol>
+    <symbol id="i-console" viewBox="0 0 16 16"><rect x="1.8" y="2.8" width="12.4" height="10.4" rx="2.2"/><path d="M4.6 6.2 6.6 8l-2 1.8M8 9.8h3"/></symbol>
+    <symbol id="i-console-gear" viewBox="0 0 16 16"><rect x="1.8" y="2.6" width="10.6" height="8" rx="1.6"/><path d="M4.2 4.8 6 6.4l-1.8 1.6M7.6 8h2.6"/><circle cx="12.3" cy="12.1" r="1.5"/><path d="M12.3 9.9v.9M12.3 13.4v.9M10.1 12.1h.9M13.6 12.1h.9"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 16 16"><path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.7M13.4 2.9v2.9h-2.9"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 16 16"><rect x="5.4" y="5.4" width="7.8" height="7.8" rx="1.6"/><path d="M3.4 10.8V3.6a1.2 1.2 0 0 1 1.2-1.2h7.2"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 16 16"><path d="M2.2 4.6a1.4 1.4 0 0 1 1.4-1.4h2.9l1.4 1.8h4.5a1.4 1.4 0 0 1 1.4 1.4v5.6a1.4 1.4 0 0 1-1.4 1.4H3.6a1.4 1.4 0 0 1-1.4-1.4z"/></symbol>
+    <symbol id="i-table" viewBox="0 0 16 16"><rect x="2.1" y="2.6" width="11.8" height="10.8" rx="1.6"/><path d="M2.1 6.4h11.8M8 6.4v7"/></symbol>
+    <symbol id="i-swap" viewBox="0 0 16 16"><path d="M2.8 5.6h10.4l-2.5-2.5M13.2 10.4H2.8l2.5 2.5"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 16 16"><path d="M2.2 8s2.4-4.2 5.8-4.2S13.8 8 13.8 8s-2.4 4.2-5.8 4.2S2.2 8 2.2 8z"/><circle cx="8" cy="8" r="1.9"/></symbol>
+    <symbol id="i-play" viewBox="0 0 16 16"><path class="ic-fill-p" d="M4.7 3.1v9.8L12.7 8z"/></symbol>
+    <symbol id="i-run-config" viewBox="0 0 16 16"><path d="M4.6 3.4v9.2L11.4 8z"/><circle cx="11.6" cy="11.5" r="1.7"/><path d="M11.6 9v.8M11.6 13.2v.8M13.9 11.5h-.8M10.1 11.5h-.8"/></symbol>
+    <symbol id="i-history" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.3l2.2 1.3"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 16 16"><rect x="4.2" y="4.2" width="7.6" height="7.6" rx="1.2"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.2"/><path d="M8 2.2v1.8M8 12v1.8M2.2 8h1.8M12 8h1.8M4 4l1.3 1.3M10.7 10.7 12 12M12 4l-1.3 1.3M5.3 10.7 4 12"/></symbol>
+    <symbol id="i-check-square" viewBox="0 0 16 16"><rect x="2.6" y="2.6" width="10.8" height="10.8" rx="2.2"/><path d="M5.4 8.2l1.9 1.9 3.4-4"/></symbol>
+    <symbol id="i-check" viewBox="0 0 16 16"><path d="M3.2 8.4l3.1 3.1 6.6-7.2"/></symbol>
+    <symbol id="i-db" viewBox="0 0 16 16"><ellipse cx="8" cy="4.3" rx="5" ry="1.7"/><path d="M3 4.3v7.4c0 .94 2.24 1.7 5 1.7s5-.76 5-1.7V4.3M3 8c0 .94 2.24 1.7 5 1.7S13 8.94 13 8M3 11.7"/></symbol>
+    <symbol id="i-schema" viewBox="0 0 16 16"><rect x="2.2" y="2.2" width="8.2" height="8.2" rx="2.1"/><path d="M13.8 8.9v3a1.9 1.9 0 0 1-1.9 1.9h-3"/></symbol>
+    <symbol id="i-column" viewBox="0 0 16 16"><rect x="4.4" y="2.4" width="7.2" height="11.2" rx="1.8"/><path d="M4.4 6.2h7.2M4.4 10h7.2"/></symbol>
+    <symbol id="i-key" viewBox="0 0 16 16"><circle cx="5.2" cy="8" r="2.5"/><path d="M7.7 8h6.3M11.3 8v2.3M13.6 8v1.8"/></symbol>
+    <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.1"/><path d="M10.1 10.1l3.6 3.6"/></symbol>
+    <symbol id="i-theme" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.6"/><path d="M8 2.4a5.6 5.6 0 0 1 0 11.2z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-runbox" viewBox="0 0 16 16"><rect x="2.4" y="2.4" width="11.2" height="11.2" rx="3"/><path d="M6.5 5.2v5.6L10.9 8z"/></symbol>
+    <symbol id="i-arrow-up" viewBox="0 0 16 16"><path d="M8 13V3.6M4.2 7.2 8 3.4l3.8 3.8"/></symbol>
+    <symbol id="i-arrow-down" viewBox="0 0 16 16"><path d="M8 3v9.4M4.2 8.8 8 12.6l3.8-3.8"/></symbol>
+    <symbol id="i-rollback" viewBox="0 0 16 16"><path d="M3 8a5 5 0 1 0 1.5-3.6M3 3v2.9h2.9"/></symbol>
+    <symbol id="i-format" viewBox="0 0 16 16"><path d="M2.8 4h10.4M2.8 8h7.4M2.8 12h10.4"/></symbol>
+    <symbol id="i-undo" viewBox="0 0 16 16"><path d="M5.4 3.6 2.6 6.4l2.8 2.8M2.9 6.4h6.2a3.6 3.6 0 0 1 0 7.2H6.4"/></symbol>
+    <symbol id="i-redo" viewBox="0 0 16 16"><path d="M10.6 3.6l2.8 2.8-2.8 2.8M13.1 6.4H6.9a3.6 3.6 0 0 0 0 7.2h2.7"/></symbol>
+    <symbol id="i-save" viewBox="0 0 16 16"><path d="M3.4 2.6h8.2l1.8 1.8v8.2a.8.8 0 0 1-.8.8H3.4a.8.8 0 0 1-.8-.8V3.4a.8.8 0 0 1 .8-.8z"/><path d="M5.4 2.6v3.2h5V2.6M5.4 13.2v-3.2h5v3.2"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 16 16"><path d="M8 2.6a3.6 3.6 0 0 1 3.6 3.6c0 2.6.8 3.7 1.6 4.4H2.8c.8-.7 1.6-1.8 1.6-4.4A3.6 3.6 0 0 1 8 2.6z"/><path d="M6.6 12.8a1.5 1.5 0 0 0 2.8 0"/></symbol>
+    <symbol id="i-info" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.6"/><path d="M8 7.2v3.6M8 5.1v.2"/></symbol>
+    <symbol id="i-warn" viewBox="0 0 16 16"><path d="M8 2.4 14 13H2z"/><path d="M8 6.2v3.4M8 11.2v.2"/></symbol>
+    <symbol id="i-help" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.6"/><path d="M6.2 6.1a1.9 1.9 0 1 1 2.6 1.7c-.5.3-.8.6-.8 1.2M8 11.3v.2"/></symbol>
+    <symbol id="i-vcs" viewBox="0 0 16 16"><circle cx="4.5" cy="3.5" r="1.4"/><circle cx="4.5" cy="12.5" r="1.4"/><circle cx="11.5" cy="8" r="1.4"/><path d="M4.5 4.9v6.2M5.9 8h4.2"/></symbol>
+    <symbol id="i-reset" viewBox="0 0 16 16"><path d="M2.6 8a5.4 5.4 0 1 0 1.6-3.8M2.6 2.8v3h3"/></symbol>
+    <symbol id="i-cloud" viewBox="0 0 16 16"><path d="M4.6 12.5h6.6a2.9 2.9 0 0 0 .4-5.77 4 4 0 0 0-7.7-1.1 3.1 3.1 0 0 0 .7 6.87z"/></symbol>
+  </svg>
+
+  <header class="wb-menubar">
+    <div class="wb-logo" title="Datum">D</div>
+    <nav class="wb-menus" id="wbMenus" role="menubar" aria-label="主菜单">
+      <div class="wb-mwrap"><button class="wb-mbtn" role="menuitem" data-menu="file" aria-haspopup="true" aria-expanded="false">文件<span class="wb-macc">(F)</span></button>
+        <div class="wb-pop" data-pop role="menu">
+          <button class="wb-mi" data-cmd="newQuery" role="menuitem"><span class="wb-mi-ic"><svg class="ic ic-md"><use href="#i-plus"/></svg></span><span>新建查询控制台</span></button>
+          <button class="wb-mi" data-cmd="saveSql" role="menuitem"><span class="wb-mi-ic"><svg class="ic ic-md"><use href="#i-save"/></svg></span><span>保存 SQL 为文件…</span></button>
+          <button class="wb-mi" data-cmd="openPalette" role="menuitem"><span class="wb-mi-ic"><svg class="ic ic-md"><use href="#i-search"/></svg></span><span>命令面板…</span><kbd data-kbd="palette">Ctrl+K</kbd></button>
+          <div class="wb-sep" role="separator"></div>
+          <button class="wb-mi" data-cmd="closeConsole" role="menuitem"><span class="wb-mi-ic"><svg class="ic ic-md"><use href="#i-close"/></svg></span><span>关闭控制台</span></button>
+        </div></div>
+      <div class="wb-mwrap"><button class="wb-mbtn" role="menuitem" data-menu="edit" aria-haspopup="true" aria-expanded="false">编辑<span class="wb-macc">(E)</span></button>
+        <div class="wb-pop" data-pop role="menu">
+          <button class="wb-mi" data-cmd="formatSQL" role="menuitem"><span class="wb-mi-ic"><svg class="ic ic-md"><use href="#i-format"/></svg></span><span>格式化 SQL</span></button>
+          <button class="wb-mi" data-cmd="commentLine" role="menuitem"><span class="wb-mi-ic"><svg class="ic ic-md"><use href="#i-minus"/></svg></span><span>切换行注释</span><kbd data-kbd="comment">Ctrl+/</kbd></button>
+          <div class="wb-sep" role="separator"></div>
+          <button class="wb-mi" data-cmd="undo" role="menuitem"><span class="wb-mi-ic"><svg class="ic ic-md"><use href="#i-undo"/></svg></span><span>撤销</span><kbd>Ctrl+Z</kbd></button>
+          <button class="wb-mi" data-cmd="redo" role="menuitem"><span class="wb-mi-ic"><svg class="ic ic-md"><use href="#i-redo"/></svg></span><span>重做</span><kbd>Ctrl+Shift+Z</kbd></button>
+        </div></div>
+      <div class="wb-mwrap"><button class="wb-mbtn" role="menuitem" data-menu="view" aria-haspopup="true" aria-expanded="false">视图<span class="wb-macc">(V)</span></button>
+        <div class="wb-pop wb-pop--wide" data-pop role="menu">
+          <button class="wb-mi wb-mi-check" data-cmd="toggleTree" data-check-key="view:tree" role="menuitemcheckbox" aria-checked="true"><span class="wb-mi-check-slot"><svg class="ic ic-md"><use href="#i-check"/></svg></span><span>数据库资源管理器</span><kbd data-kbd="tree">Alt+1</kbd></button>
+          <button class="wb-mi wb-mi-check" data-cmd="toggleNotify" data-check-key="view:notify" role="menuitemcheckbox" aria-checked="true"><span class="wb-mi-check-slot"><svg class="ic ic-md"><use href="#i-check"/></svg></span><span>通知</span><kbd data-kbd="notify">Alt+2</kbd></button>
+          <div class="wb-sep" role="separator"></div>
+          <button class="wb-mi" data-cmd="cycleTheme" role="menuitem"><span class="wb-mi-ic"><svg class="ic ic-md"><use href="#i-theme"/></svg></span><span>切换外观（浅色 / 深色）</span></button>
+          <div class="wb-sep" role="separator"></div>
+          <button class="wb-mi" data-cmd="resetLayout" role="menuitem"><span class="wb-mi-ic"><svg class="ic ic-md"><use href="#i-reset"/></svg></span><span>重置布局</span></button>
+        </div></div>
+      <div class="wb-mwrap"><button class="wb-mbtn" role="menuitem" data-menu="nav" aria-haspopup="true" aria-expanded="false">导航<span class="wb-macc">(N)</span></button>
+        <div class="wb-pop" data-pop role="menu">
+          <button class="wb-mi" data-cmd="locateNode" role="menuitem"><span class="wb-mi-ic"><svg class="ic ic-md"><use href="#i-locate"/></svg></span><span>定位当前对象</span></button>
+          <div class="wb-sep" role="separator"></div>
+          <button class="wb-mi" data-cmd="showGrid" role="menuitem"><span class="wb-mi-ic"></span><span>跳转到结果集</span></button>
+          <button class="wb-mi" data-cmd="showMessages" role="menuitem"><span class="wb-mi-ic"></span><span>跳转到输出</span></button>
+          <button class="wb-mi" data-cmd="showPlan" role="menuitem"><span class="wb-mi-ic"></span><span>跳转到执行计划</span></button>
+        </div></div>
+      <div class="wb-mwrap"><button class="wb-mbtn" role="menuitem" data-menu="run" aria-haspopup="true" aria-expanded="false">运行<span class="wb-macc">(U)</span></button>
+        <div class="wb-pop wb-pop--wide" data-pop role="menu">
+          <button class="wb-mi wb-mi--run" data-cmd="runQuery" role="menuitem" title="有选区执行选中 SQL，否则执行光标所在语句"><span class="wb-mi-ic"><svg class="ic ic-md"><use href="#i-play"/></svg></span><span><strong>执行选中/当前语句</strong></span><kbd data-kbd="run">Ctrl+Enter</kbd></button>
+          <button class="wb-mi" data-cmd="explainQuery" role="menuitem" title="对选中/光标所在语句生成 EXPLAIN"><span class="wb-mi-ic"><svg class="ic ic-md"><use href="#i-run-config"/></svg></span><span>解释执行计划 EXPLAIN（选中/当前语句）</span></button>
+          <div class="wb-sep" role="separator"></div>
+          <button class="wb-mi" data-cmd="commitTx" role="menuitem"><span class="wb-mi-ic"><svg class="ic ic-md"><use href="#i-check-square"/></svg></span><span>提交事务 COMMIT</span></button>
+          <button class="wb-mi" data-cmd="rollbackTx" role="menuitem"><span class="wb-mi-ic"><svg class="ic ic-md"><use href="#i-rollback"/></svg></span><span>回滚事务 ROLLBACK</span></button>
+          <div class="wb-sep" role="separator"></div>
+          <button class="wb-mi" data-cmd="stopQuery" role="menuitem"><span class="wb-mi-ic"><svg class="ic ic-md"><use href="#i-stop"/></svg></span><span>停止执行</span></button>
+        </div></div>
+      <div class="wb-mwrap"><button class="wb-mbtn" role="menuitem" data-menu="window" aria-haspopup="true" aria-expanded="false">窗口<span class="wb-macc">(W)</span></button>
+        <div class="wb-pop" data-pop role="menu">
+          <button class="wb-mi" data-cmd="resetLayout" role="menuitem"><span class="wb-mi-ic"><svg class="ic ic-md"><use href="#i-reset"/></svg></span><span>重置布局</span></button>
+        </div></div>
+      <div class="wb-mwrap"><button class="wb-mbtn" role="menuitem" data-menu="help" aria-haspopup="true" aria-expanded="false">帮助<span class="wb-macc">(H)</span></button>
+        <div class="wb-pop" data-pop role="menu">
+          <button class="wb-mi" data-cmd="about" role="menuitem"><span class="wb-mi-ic"><svg class="ic ic-md"><use href="#i-info"/></svg></span><span>关于 Datum DS v1.1</span></button>
+        </div></div>
+    </nav>
+
+    <div class="wb-mb-right">
+      <button class="wb-mbic is-active" id="btnTree" data-cmd="toggleTree" title="数据库资源管理器 (Alt+1)" aria-pressed="true"><svg class="ic ic-sm"><use href="#i-db"/></svg></button>
+      <button class="wb-mbic" data-cmd="runQuery" title="执行选中/当前语句 (Ctrl/⌘ + Enter)：选中优先，无选区执行光标所在语句"><svg class="ic ic-sm"><use href="#i-runbox"/></svg></button>
+      <button class="wb-mbic" data-cmd="openPalette" title="更多工具"><svg class="ic ic-sm"><use href="#i-kebab"/></svg></button>
+      <span class="wb-mb-sep"></span>
+      <button class="wb-mbic" data-cmd="cycleTheme" title="切换外观（浅色 / 深色）"><svg class="ic ic-sm"><use href="#i-theme"/></svg></button>
+      <button class="wb-mbic" data-cmd="openPalette" title="搜索与命令面板 (Ctrl/⌘ + K)"><svg class="ic ic-sm"><use href="#i-search"/></svg></button>
+    </div>
+  </header>
+
+  <nav class="wb-breadcrumb" aria-label="面包屑">
+    <button class="wb-bc-item" data-cmd="focusTree">数据库控制台</button>
+    <svg class="ic ic-xs wb-bc-sep"><use href="#i-chev-right"/></svg>
+    <button class="wb-bc-item" data-cmd="selectSource">sd-mysql-dev</button>
+    <svg class="ic ic-xs wb-bc-sep"><use href="#i-chev-right"/></svg>
+    <span class="wb-bc-cur"><span class="dbadge dbadge--my">My</span><span id="bcConsole">console_4 [sd-mysql-dev]</span></span>
+  </nav>
+
+  <div class="wb-main" id="wbMain">
+
+    <section class="wb-card wb-explorer" id="explorer" aria-label="数据库资源管理器">
+      <div class="wb-card-head">
+        <span class="wb-card-title">数据库资源管理器</span>
+        <div class="wb-head-tools">
+          <button class="wb-ibtn" data-cmd="locateNode" title="定位当前对象"><svg class="ic"><use href="#i-locate"/></svg></button>
+          <button class="wb-ibtn" data-cmd="expandAll" title="全部展开"><svg class="ic"><use href="#i-expand"/></svg></button>
+          <button class="wb-ibtn" data-cmd="collapseAll" title="全部折叠"><svg class="ic"><use href="#i-collapse"/></svg></button>
+          <div class="wb-dd-wrap"><button class="wb-ibtn" data-dd-btn title="更多操作"><svg class="ic"><use href="#i-kebab"/></svg></button>
+            <div class="wb-pop wb-pop--right" data-pop role="menu">
+              <button class="wb-mi" data-cmd="expandAll" role="menuitem"><span class="wb-mi-ic"><svg class="ic ic-md"><use href="#i-expand"/></svg></span><span>全部展开</span></button>
+              <button class="wb-mi" data-cmd="collapseAll" role="menuitem"><span class="wb-mi-ic"><svg class="ic ic-md"><use href="#i-collapse"/></svg></span><span>全部折叠</span></button>
+              <div class="wb-sep" role="separator"></div>
+              <button class="wb-mi" data-cmd="refreshData" role="menuitem"><span class="wb-mi-ic"><svg class="ic ic-md"><use href="#i-refresh"/></svg></span><span>刷新数据源</span></button>
+            </div></div>
+          <button class="wb-ibtn" data-cmd="toggleTree" title="最小化面板 (Alt+1)"><svg class="ic"><use href="#i-minus"/></svg></button>
+        </div>
+      </div>
+      <div class="wb-src-toolbar">
+        <div class="wb-dd-wrap"><button class="wb-tbtn" data-dd-btn title="新建"><svg class="ic ic-sm"><use href="#i-plus"/></svg></button>
+          <div class="wb-pop" data-pop role="menu">
+            <button class="wb-mi" data-cmd="newQuery" role="menuitem"><span class="wb-mi-ic"><svg class="ic ic-md"><use href="#i-console"/></svg></span><span>查询控制台</span></button>
+            <button class="wb-mi" data-cmd="newDatabase" role="menuitem"><span class="wb-mi-ic"><svg class="ic ic-md"><use href="#i-db"/></svg></span><span>数据库…</span></button>
+            <div class="wb-sep" role="separator"></div>
+            <div class="wb-mi-sub">
+              <button class="wb-mi" data-cmd="openDsDialog" data-variant="MySQL" role="menuitem" aria-haspopup="true" title="当前仅支持 MySQL"><span class="wb-mi-ic"><svg class="ic ic-md"><use href="#i-db"/></svg></span><span>数据源（MySQL）</span><svg class="ic ic-xs wb-mi-chev"><use href="#i-chev-right"/></svg></button>
+              <div class="wb-flyout" id="dsFlyout" role="menu"></div>
+            </div>
+          </div></div>
+        <button class="wb-tbtn" data-cmd="newQuery" title="新建查询控制台"><svg class="ic ic-sm"><use href="#i-console-gear"/></svg></button>
+        <span class="wb-tsep"></span>
+        <button class="wb-tbtn" data-cmd="refreshData" title="刷新数据源"><svg class="ic ic-sm"><use href="#i-refresh"/></svg></button>
+        <button class="wb-tbtn" data-cmd="copyRef" title="复制对象引用"><svg class="ic ic-sm"><use href="#i-copy"/></svg></button>
+        <span class="wb-tsep"></span>
+        <button class="wb-tbtn" data-cmd="newTable" title="新建表"><svg class="ic ic-sm"><use href="#i-table"/></svg></button>
+        <button class="wb-tbtn wb-dd-text" data-cmd="insertDDL" title="查看所选对象的 DDL">DDL</button>
+        <div class="wb-dd-wrap"><button class="wb-tbtn" data-dd-btn title="视图选项"><svg class="ic ic-sm"><use href="#i-eye"/></svg></button>
+          <div class="wb-pop wb-pop--right" data-pop role="menu">
+            <button class="wb-mi wb-mi-check" data-cmd="toggleCounts" data-check-key="opts:counts" role="menuitemcheckbox" aria-checked="true"><span class="wb-mi-check-slot"><svg class="ic ic-md"><use href="#i-check"/></svg></span><span>显示对象计数徽标</span></button>
+            <button class="wb-mi wb-mi-check" data-cmd="toggleEmpty" data-check-key="opts:empty" role="menuitemcheckbox" aria-checked="false"><span class="wb-mi-check-slot"><svg class="ic ic-md"><use href="#i-check"/></svg></span><span>隐藏空 schema（0/n）</span></button>
+          </div></div>
+      </div>
+      <div class="wb-tree" id="tree" role="tree" aria-label="数据库对象树" tabindex="0"></div>
+    </section>
+
+    <section class="wb-card wb-center" aria-label="查询控制台">
+      <div class="wb-empty" id="consoleEmpty" hidden>
+        <svg class="ic"><use href="#i-console"/></svg>
+        <p>没有查询控制台</p>
+        <button type="button" data-cmd="newQuery">新建查询控制台</button>
+      </div>
+      <div class="wb-tabs" role="tablist" aria-label="控制台标签">
+        <div class="wb-tab-list" id="tabList"></div>
+      </div>
+      <div class="wb-tb-view" id="tableView" hidden>
+        <div class="wb-tb-toolbar" role="toolbar" aria-label="表数据工具条">
+          <button class="wb-tbtn wb-tb-btn" type="button" data-tb="refresh" title="刷新数据（有未提交修改时需先提交或回滚）"><svg class="ic ic-sm"><use href="#i-refresh"/></svg><span>刷新</span></button>
+          <span class="wb-tsep"></span>
+          <button class="wb-tbtn wb-tb-btn" type="button" data-tb="add" title="在末尾添加一行"><svg class="ic ic-sm"><use href="#i-plus"/></svg><span>添加行</span></button>
+          <button class="wb-tbtn wb-tb-btn" type="button" data-tb="del" title="删除选中行（新行直接移除，已有行提交后才从数据库删除）"><svg class="ic ic-sm"><use href="#i-minus"/></svg><span>删除行</span></button>
+          <button class="wb-tbtn wb-tb-btn" type="button" data-tb="null" title="把选中单元格设为 NULL（仅 nullable 可写列）；清空输入框是空字符串"><span class="wb-tb-null">NULL</span><span>设为 NULL</span></button>
+          <span class="wb-tsep"></span>
+          <button class="wb-tbtn wb-tb-btn wb-tb-commit" type="button" data-tb="commit" title="提交全部修改（单个事务整批落库）"><svg class="ic ic-sm"><use href="#i-check"/></svg><span>提交</span></button>
+          <button class="wb-tbtn wb-tb-btn" type="button" data-tb="rollback" title="丢弃本地未提交修改，不调用后端"><svg class="ic ic-sm"><use href="#i-rollback"/></svg><span>回滚</span></button>
+          <span class="wb-tb-tx" title="提交时在单个 MySQL 事务中整批落库"><i></i>Tx: 自动提交</span>
+          <span class="wb-spacer"></span>
+          <span class="wb-tb-pending" id="tbPending">无未提交修改</span>
+          <span class="wb-tsep"></span>
+          <button class="wb-tbtn wb-tb-btn" type="button" data-tb="ddl" title="在新控制台执行 SHOW CREATE TABLE"><span class="wb-tb-ttl">DDL</span></button>
+          <button class="wb-tbtn wb-tb-btn" type="button" data-tb="alter" title="修改表结构：新增 / 修改 / 删除列（仅列级操作）"><span class="wb-tb-ttl">改表</span></button>
+          <div class="wb-dd-wrap"><button class="wb-tbtn wb-tb-btn wb-dd-text" type="button" data-dd-btn id="tbExportBtn" aria-haspopup="true" title="导出当前已加载行（含未提交修改，不含待插入新行）"><svg class="ic ic-sm"><use href="#i-arrow-down"/></svg><span>导出</span><svg class="ic ic-xs"><use href="#i-chev-down"/></svg></button>
+            <div class="wb-pop wb-pop--right" data-pop id="tbExportMenu" role="menu" aria-label="导出表数据">
+              <button class="wb-mi" type="button" data-tb-export="csv" role="menuitem"><span>CSV</span><span class="wb-mi-meta">UTF-8 · 含表头</span></button>
+              <button class="wb-mi" type="button" data-tb-export="json" role="menuitem"><span>JSON</span><span class="wb-mi-meta">对象数组 · 缩进 2 空格</span></button>
+              <button class="wb-mi" type="button" data-tb-export="sql" role="menuitem"><span>SQL INSERT</span><span class="wb-mi-meta">每行一条 INSERT</span></button>
+              <div class="wb-grp">导出全表（当前筛选/排序 · 已提交快照）</div>
+              <button class="wb-mi" type="button" data-tb-export-all="csv" role="menuitem"><span>全表 CSV</span><span class="wb-mi-meta">分批读取整表</span></button>
+              <button class="wb-mi" type="button" data-tb-export-all="json" role="menuitem"><span>全表 JSON</span><span class="wb-mi-meta">分批读取整表</span></button>
+              <button class="wb-mi" type="button" data-tb-export-all="sql" role="menuitem"><span>全表 SQL INSERT</span><span class="wb-mi-meta">分批读取整表</span></button>
+            </div></div>
+        </div>
+        <div class="wb-tb-filterbar">
+          <label class="wb-tb-flabel" for="tbWhere">WHERE</label>
+          <input class="wb-tb-finput wb-tb-finput--where" id="tbWhere" type="text" spellcheck="false" autocomplete="off" placeholder="例如：`id` &gt; 10 AND `status` = 'confirmed'" aria-label="WHERE 过滤条件（原始 SQL 片段）">
+          <button class="wb-tb-apply" type="button" data-tb="whereApply" title="应用 WHERE 条件（Enter）">应用</button>
+          <span class="wb-tb-fgap"></span>
+          <label class="wb-tb-flabel" for="tbOrder">ORDER BY</label>
+          <input class="wb-tb-finput wb-tb-finput--order" id="tbOrder" type="text" spellcheck="false" autocomplete="off" placeholder="例如：`id` DESC" aria-label="ORDER BY 排序（原始 SQL 片段）">
+          <button class="wb-tb-apply" type="button" data-tb="orderApply" title="应用 ORDER BY（Enter）">应用</button>
+        </div>
+        <div class="wb-tb-chips" id="tbChips" role="region" aria-label="已激活的列筛选" hidden></div>
+        <div class="wb-tb-notice" id="tbNotice" role="status" hidden></div>
+        <div class="wb-tb-gridwrap" id="tbGridWrap" role="grid" tabindex="0" aria-label="表数据网格"></div>
+        <div class="wb-tb-foot">
+          <span class="wb-tb-total" id="tbTotal">共 0 行</span>
+          <span class="wb-tb-fsep">·</span>
+          <span class="wb-tb-range" id="tbRange">当前页无数据</span>
+          <span class="wb-spacer"></span>
+          <span class="wb-tb-footstate" id="tbFootState"></span>
+          <label class="wb-tb-pagesize">每页 <select id="tbPageSize" aria-label="每页条数"><option value="50">50</option><option value="100">100</option><option value="200">200</option><option value="500">500</option></select> 条</label>
+          <button class="wb-tb-pg" type="button" data-tb="prev" title="上一页">上一页</button>
+          <span class="wb-tb-pageinfo" id="tbPageInfo">1 / 1</span>
+          <button class="wb-tb-pg" type="button" data-tb="next" title="下一页">下一页</button>
+        </div>
+      </div>
+      <div class="wb-console-toolbar">
+        <button class="wb-tbtn wb-run" id="btnRun" data-cmd="runQuery" title="执行选中/当前语句 (Ctrl/⌘ + Enter)：选中优先，无选区执行光标所在语句"><svg class="ic ic-run"><use href="#i-play"/></svg></button>
+        <button class="wb-tbtn" data-cmd="explainQuery" title="解释选中/当前语句的执行计划 EXPLAIN"><svg class="ic ic-sm"><use href="#i-run-config"/></svg></button>
+        <button class="wb-tbtn" data-cmd="showMessages" title="执行历史与输出"><svg class="ic ic-sm"><use href="#i-history"/></svg></button>
+        <div class="wb-dd-wrap"><button class="wb-tbtn" data-dd-btn id="histBtn" title="查询历史" aria-haspopup="true" aria-label="查询历史"><svg class="ic ic-sm"><use href="#i-undo"/></svg></button>
+          <div class="wb-pop wb-pop--right" data-pop id="histMenu" role="menu" aria-label="查询历史"></div></div>
+        <button class="wb-tbtn" id="btnStop" data-cmd="stopQuery" title="停止执行" disabled><svg class="ic ic-sm"><use href="#i-stop"/></svg></button>
+        <span class="wb-tsep"></span>
+        <div class="wb-dd-wrap"><button class="wb-tbtn wb-dd-text" data-dd-btn id="txLabel">Tx: 自动提交</button>
+          <div class="wb-pop" data-pop role="menu">
+            <button class="wb-mi wb-mi-check" data-cmd="tx:auto" data-check-key="tx:auto" role="menuitemradio" aria-checked="true"><span class="wb-mi-check-slot"><svg class="ic ic-md"><use href="#i-check"/></svg></span><span>自动·语句结束即提交</span></button>
+            <button class="wb-mi wb-mi-check" data-cmd="tx:manual" data-check-key="tx:manual" role="menuitemradio" aria-checked="false"><span class="wb-mi-check-slot"><svg class="ic ic-md"><use href="#i-check"/></svg></span><span>手动·COMMIT 生效</span></button>
+            <button class="wb-mi wb-mi-check" data-cmd="tx:ro" data-check-key="tx:ro" role="menuitemradio" aria-checked="false"><span class="wb-mi-check-slot"><svg class="ic ic-md"><use href="#i-check"/></svg></span><span>只读·禁止写入</span></button>
+          </div></div>
+        <span class="wb-tsep"></span>
+        <button class="wb-tbtn" data-cmd="commitTx" title="提交事务 COMMIT"><svg class="ic ic-sm"><use href="#i-check-square"/></svg></button>
+        <span class="wb-spacer"></span>
+        <div class="wb-dd-wrap"><button class="wb-tbtn wb-dd-text" data-dd-btn id="schemaLabel"><svg class="ic ic-sm blue"><use href="#i-db"/></svg><span>hs_test</span><svg class="ic ic-xs"><use href="#i-chev-down"/></svg></button>
+          <div class="wb-pop wb-pop--right" data-pop id="schemaMenu" role="menu">
+            <button class="wb-mi wb-mi-check" data-cmd="schema:hs_test" data-check-key="schema:hs_test" role="menuitemradio" aria-checked="true"><span class="wb-mi-check-slot"><svg class="ic ic-md"><use href="#i-check"/></svg></span><span>hs_test</span></button>
+            <button class="wb-mi wb-mi-check" data-cmd="schema:hs_crm" data-check-key="schema:hs_crm" role="menuitemradio" aria-checked="false"><span class="wb-mi-check-slot"><svg class="ic ic-md"><use href="#i-check"/></svg></span><span>hs_crm</span></button>
+            <button class="wb-mi wb-mi-check" data-cmd="schema:dd_openauthdb" data-check-key="schema:dd_openauthdb" role="menuitemradio" aria-checked="false"><span class="wb-mi-check-slot"><svg class="ic ic-md"><use href="#i-check"/></svg></span><span>dd_openauthdb</span></button>
+          </div></div>
+      </div>
+      <div class="wb-editor" id="editorWrap">
+        <div id="monacoHost" class="wb-monaco" aria-label="SQL 编辑器"></div>
+        <div class="wb-check-line" id="checkIcon" title="未检测到语法问题"><svg class="ic"><use href="#i-check"/></svg></div>
+      </div>
+      <div class="wb-band band-success" id="band" role="status" aria-live="polite"></div>
+      <div class="wb-subtabs" role="tablist" aria-label="结果子标签">
+        <div class="wb-res-tabs" id="resTabs"></div>
+        <button class="wb-subtab" data-subtab="out" role="tab" aria-selected="false">输出</button>
+        <button class="wb-subtab" data-subtab="plan" role="tab" aria-selected="false">执行计划</button>
+        <span class="wb-spacer"></span>
+        <div class="wb-dd-wrap wb-sub-export"><button class="wb-tbtn wb-dd-text" type="button" data-dd-btn id="resExportBtn" aria-haspopup="true" title="导出当前结果页签（CSV / JSON）"><svg class="ic ic-sm"><use href="#i-arrow-down"/></svg><span>导出</span><svg class="ic ic-xs"><use href="#i-chev-down"/></svg></button>
+          <div class="wb-pop wb-pop--right" data-pop id="resExportMenu" role="menu" aria-label="导出查询结果">
+            <button class="wb-mi" type="button" data-res-export="csv" role="menuitem"><span>CSV</span><span class="wb-mi-meta">含表头 · NULL 为空</span></button>
+            <button class="wb-mi" type="button" data-res-export="json" role="menuitem"><span>JSON</span><span class="wb-mi-meta">对象数组 · 保留值类型</span></button>
+          </div></div>
+        <span class="wb-subtab-hint">双击单元格可编辑 · Esc 撤销</span>
+      </div>
+      <div class="wb-pane wb-result-grid" id="paneGrid" role="grid" tabindex="0" aria-label="结果集"></div>
+      <div class="wb-pane wb-output" id="paneOut" hidden></div>
+      <div class="wb-pane wb-plan" id="panePlan" hidden></div>
+    </section>
+
+    <aside class="wb-card wb-notify" id="notifyPanel" aria-label="通知">
+      <div class="wb-card-head">
+        <span class="wb-card-title">通知</span>
+        <div class="wb-head-tools">
+          <div class="wb-dd-wrap"><button class="wb-ibtn" data-dd-btn title="通知操作"><svg class="ic"><use href="#i-kebab"/></svg></button>
+            <div class="wb-pop wb-pop--right" data-pop role="menu">
+              <button class="wb-mi" data-cmd="clearNotify" role="menuitem"><span class="wb-mi-ic"><svg class="ic ic-md"><use href="#i-close"/></svg></span><span>清空全部通知</span></button>
+              <button class="wb-mi" data-cmd="toggleNotify" role="menuitem"><span class="wb-mi-ic"><svg class="ic ic-md"><use href="#i-minus"/></svg></span><span>隐藏通知面板</span></button>
+            </div></div>
+        </div>
+      </div>
+      <div class="wb-notify-body">
+        <div class="wb-notify-empty" id="notifyEmpty">建议、事件，<br>以及错误将出现在这里</div>
+        <div class="wb-notify-list" id="notifyList" role="log"></div>
+      </div>
+    </aside>
+  </div>
+
+  <footer class="wb-statusbar" aria-label="状态栏">
+    <span class="wb-sb-item"><span class="wb-conn-dot"></span>sd-mysql-dev · MySQL 8.0.36</span>
+    <span class="wb-sb-item" id="sbSchema">hs_test</span>
+    <span class="wb-sb-item" id="sbTx">事务：空闲</span>
+    <span class="wb-spacer"></span>
+    <span class="wb-sb-item">UTF-8</span>
+    <span class="wb-sb-item" id="sbDensity">密度：标准</span>
+    <span class="wb-sb-item" id="sbCursor">Ln 1, Col 1</span>
+    <span class="wb-sb-refresh" id="sbRefresh" hidden role="status" aria-live="polite">
+      <span id="sbRefreshLabel">正在刷新…</span>
+      <span class="wb-sb-bar"><i id="sbRefreshFill"></i></span>
+      <span class="wb-sb-time" id="sbRefreshTime">0:00</span>
+    </span>
+  </footer>
+
+  <div class="wb-ds-mask" id="dsMask" role="dialog" aria-modal="true" aria-labelledby="dsTitle">
+    <div class="wb-modal wb-modal--ds">
+      <div class="wb-modal-head"><span class="dbadge dbadge--mysql">My</span><h3 id="dsTitle">MySQL 数据源</h3></div>
+      <div class="ds-body">
+        <div class="ds-side">
+          <div class="ds-side-toolbar">
+            <button id="dsNew" type="button" title="新建数据源" aria-label="新建数据源">＋</button>
+            <button id="dsDel" type="button" title="删除选中数据源" aria-label="删除选中数据源">－</button>
+            <button id="dsCopy" type="button" title="复制选中数据源" aria-label="复制选中数据源">⧉</button>
+          </div>
+          <div class="ds-side-label">项目数据源</div>
+          <div class="ds-saved-list" id="dsSavedList" role="listbox" aria-label="项目数据源"></div>
+        </div>
+        <div class="ds-form">
+          <div class="fm-row"><label for="dsName">名称</label><input id="dsName" value="MySQL@localhost" spellcheck="false"></div>
+          <div class="fm-row"><label>URL</label><code class="fm-url" id="dsUrl">jdbc:mysql://localhost:3306</code></div>
+          <div class="fm-row"><label for="dsHost">主机</label><input id="dsHost" value="localhost" spellcheck="false"></div>
+          <div class="fm-row"><label for="dsPort">端口</label><input id="dsPort" value="3306"></div>
+          <div class="fm-row"><label for="dsAuth">身份验证</label><select id="dsAuth"><option>用户与密码</option></select></div>
+          <div class="fm-row"><label for="dsUser">用户</label><input id="dsUser" value="root" spellcheck="false"></div>
+          <div class="fm-row"><label for="dsPass">密码</label><input id="dsPass" type="password" placeholder="••••••••"></div>
+          <div class="fm-row"><label for="dsDb">数据库</label><select id="dsDb" disabled><option value="">先「测试连接」加载服务器数据库（原型模拟）</option></select></div>
+          <div class="fm-status" id="dsStatus"></div>
+          <div class="wb-modal-foot">
+            <button class="wb-btn" id="dsTest" type="button">测试连接</button>
+            <span class="wb-spacer"></span>
+            <button class="wb-btn" id="dsCancel" type="button">取消</button>
+            <button class="wb-btn wb-btn--accent" id="dsOk" type="button">确定</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="wb-ds-mask" id="ddlMask" role="dialog" aria-modal="true" aria-labelledby="ddlTitle">
+    <div class="wb-modal wb-modal--ddl">
+      <div class="wb-modal-head"><h3 id="ddlTitle">新建数据库</h3></div>
+      <div class="ddl-body">
+        <div class="ddl-form" id="ddlDbForm">
+          <div class="ddl-row"><label for="ddlDbName">数据库名</label><input id="ddlDbName" type="text" spellcheck="false" autocomplete="off" placeholder="如 hs_report"></div>
+          <div class="ddl-row"><label for="ddlCharset">字符集</label><select id="ddlCharset"><option value="utf8mb4">utf8mb4</option><option value="utf8">utf8</option><option value="latin1">latin1</option></select></div>
+          <div class="ddl-row"><label for="ddlCollate">排序规则</label><input id="ddlCollate" type="text" spellcheck="false" autocomplete="off" placeholder="留空使用数据库默认，如 utf8mb4_general_ci"></div>
+          <div class="ddl-target" id="ddlDbTarget"></div>
+        </div>
+        <div class="ddl-form" id="ddlTableForm" hidden>
+          <div class="ddl-row"><label>数据源</label><span class="ddl-ro" id="ddlDsName"></span></div>
+          <div class="ddl-row"><label for="ddlSchema">目标库</label><select id="ddlSchema"></select></div>
+          <div class="ddl-row"><label for="ddlTableName">表名</label><input id="ddlTableName" type="text" spellcheck="false" autocomplete="off" placeholder="如 crm_demo"></div>
+          <div class="ddl-cols-wrap">
+            <table class="ddl-cols" aria-label="列定义">
+              <thead><tr><th>列名</th><th>类型</th><th>长度/参数</th><th title="允许 NULL">NULL</th><th title="主键">主键</th><th title="自增（仅整数类型且为主键）">自增</th><th>默认值（SQL 表达式）</th><th></th></tr></thead>
+              <tbody id="ddlColsBody"></tbody>
+            </table>
+          </div>
+          <button class="wb-btn ddl-addcol" id="ddlAddCol" type="button">＋ 添加列</button>
+          <div class="ddl-note">默认值为 SQL 表达式（如 0、'x'、CURRENT_TIMESTAMP）；留空不生成 DEFAULT，预览原样展示请自行确认。自增仅整数类型且主键可用。</div>
+        </div>
+        <div class="ddl-preview-wrap">
+          <label class="ddl-preview-label" for="ddlPreview">SQL 预览（只读）</label>
+          <textarea class="ddl-preview" id="ddlPreview" rows="6" readonly spellcheck="false" aria-label="将执行的 SQL 预览"></textarea>
+        </div>
+        <div class="fm-status" id="ddlStatus" role="status"></div>
+      </div>
+      <div class="wb-modal-foot">
+        <span class="wb-spacer"></span>
+        <button class="wb-btn" id="ddlCancel" type="button">取消</button>
+        <button class="wb-btn wb-btn--accent" id="ddlOk" type="button">确定</button>
+      </div>
+    </div>
+  </div>
+  <div class="wb-ds-mask" id="alterMask" role="dialog" aria-modal="true" aria-labelledby="alterTitle">
+    <div class="wb-modal wb-modal--ddl wb-modal--alter">
+      <div class="wb-modal-head"><h3 id="alterTitle">修改表结构</h3></div>
+      <div class="ddl-body">
+        <div class="ddl-row"><label>目标表</label><span class="ddl-ro" id="alterTarget"></span></div>
+        <div class="ddl-cols-wrap">
+          <table class="ddl-cols alter-cols" aria-label="表结构变更">
+            <thead><tr><th>当前列名</th><th>新列名</th><th>类型</th><th>长度/参数</th><th title="允许 NULL">NULL</th><th>默认值</th><th>默认值内容</th><th></th></tr></thead>
+            <tbody id="alterColsBody"></tbody>
+          </table>
+        </div>
+        <div class="alter-toolbar">
+          <button class="wb-btn alter-addcol" id="alterAddCol" type="button">＋ 添加列</button>
+          <span class="alter-note">仅支持列级操作（新增 / 修改 / 删除）；索引、外键、主键、分区等不在此表单提供，请在 SQL 控制台处理。生成列仅支持重命名；自增列不可改可空性或默认值。</span>
+        </div>
+        <div class="ddl-preview-wrap">
+          <label class="ddl-preview-label" for="alterPreview">ALTER SQL 预览（后端 dry-run 校验，尚未执行）</label>
+          <textarea class="ddl-preview" id="alterPreview" rows="5" readonly spellcheck="false" aria-label="将执行的 ALTER TABLE SQL 预览"></textarea>
+        </div>
+        <div class="fm-status" id="alterStatus" role="status"></div>
+      </div>
+      <div class="wb-modal-foot">
+        <span class="wb-spacer"></span>
+        <button class="wb-btn" id="alterCancel" type="button">取消</button>
+        <button class="wb-btn wb-btn--accent" id="alterOk" type="button" disabled>执行变更</button>
+      </div>
+    </div>
+  </div>
+  <div class="wb-palette-mask" id="paletteMask">
+    <div class="wb-palette" role="dialog" aria-label="命令面板">
+      <div class="wb-palette-top"><span class="wb-palette-ps">&gt;</span><input id="paletteInput" placeholder="搜索命令…" autocomplete="off" spellcheck="false"></div>
+      <div class="wb-palette-list" id="paletteList" role="listbox"></div>
+      <div class="wb-palette-foot">↑↓ 选择 · Enter 执行 · Esc 关闭 · Ctrl+K 开合</div>
+    </div>
+  </div>
+
+  <div class="wb-toasts" id="toastStack" aria-live="polite"></div>
+</div>
+
+<script src="app.js"></script>
+<script src="lib/vendor/monaco/min/vs/loader.js"></script>
+<script src="workbench.js"></script>
+</body>
+</html>

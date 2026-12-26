@@ -1,0 +1,8 @@
+/node_modules/
+/src-tauri/target/
+/src-tauri/gen/
+*.log
+.DS_Store
+/datasources.json
+/.agent-teams/
+/tmp/
