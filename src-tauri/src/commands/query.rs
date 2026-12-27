@@ -1,6 +1,6 @@
 use tauri::State;
 
-use crate::dto::StmtResult;
+use crate::dto::{ConnArgs, StmtResult};
 use crate::error::AppError;
 use crate::service;
 use crate::service::query::QueryState;
@@ -8,40 +8,47 @@ use crate::service::query::QueryState;
 #[tauri::command]
 pub(crate) async fn run_query(
     sql: String,
-    host: String,
-    port: u16,
-    user: String,
-    password: String,
-    default_db: String,
+    kind: Option<String>,
+    options: Option<serde_json::Value>,
+    host: Option<String>,
+    port: Option<u16>,
+    user: Option<String>,
+    password: Option<String>,
+    default_db: Option<String>,
     state: State<'_, QueryState>,
 ) -> Result<Vec<StmtResult>, AppError> {
-    let spec = service::spec(&host, port, &user, &password, &default_db);
-    service::query::run_auto(&spec, &sql, &state).await
+    let args = ConnArgs::new(kind, options, host, port, user, password, default_db);
+    let spec = args.resolve()?;
+    // 顶层 defaultDb 仅作本次调用的命名空间 binding 覆盖，不写入 options
+    service::query::run_auto(&spec, args.binding(), &sql, &state).await
 }
 
 #[tauri::command]
 pub(crate) async fn run_readonly_query(
     sql: String,
-    host: String,
-    port: u16,
-    user: String,
-    password: String,
-    default_db: String,
+    kind: Option<String>,
+    options: Option<serde_json::Value>,
+    host: Option<String>,
+    port: Option<u16>,
+    user: Option<String>,
+    password: Option<String>,
+    default_db: Option<String>,
     state: State<'_, QueryState>,
 ) -> Result<Vec<StmtResult>, AppError> {
-    let spec = service::spec(&host, port, &user, &password, &default_db);
-    service::query::run_readonly(&spec, &sql, &state).await
+    let args = ConnArgs::new(kind, options, host, port, user, password, default_db);
+    let spec = args.resolve()?;
+    service::query::run_readonly(&spec, args.binding(), &sql, &state).await
 }
 
 #[tauri::command]
 pub(crate) async fn cancel_query(
-    host: String,
-    port: u16,
-    user: String,
-    password: String,
+    host: Option<String>,
+    port: Option<u16>,
+    user: Option<String>,
+    password: Option<String>,
     state: State<'_, QueryState>,
 ) -> Result<(), AppError> {
-    // 旧平铺连接参数继续接收；实际取消使用会话登记时保存在内存里的取消句柄
+    // 所有参数可选：旧平铺连接参数照样接收但忽略；实际取消使用会话登记时保存在内存里的活动取消句柄
     let _ = (host, port, user, password);
     service::query::cancel(&state).await
 }

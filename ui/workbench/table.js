@@ -53,13 +53,17 @@ function syncTableChrome() {
 function tableConn(tab) {
   /* 只用打开页签时的连接快照，数据源被编辑/删除后也不会串到别的主机 */
   var c = tab && tab.conn;
-  if (!c || c.host === undefined || c.host === null || c.host === '') return null;
+  if (!c || !c.kind || !c.options || typeof c.options !== 'object') return null;
   return c;
+}
+function tableDriverKind(tab) {
+  var c = tab && tab.conn;
+  return (c && c.kind) || (tab && tab.driverKind) || '';
 }
 function tableReqBase(tab) {
   var en = tableConn(tab);
   if (!en) throw new Error('未找到数据源连接');
-  return { host: en.host, port: en.port, user: en.user, password: en.password, db: tab.db, table: tab.table };
+  return connArgsOf(en, { db: tab.db, table: tab.table });
 }
 function sameCellVal(a, b) {
   if (a === null || a === undefined) return b === null || b === undefined;
@@ -135,7 +139,7 @@ function loadTableData(tab) {
   var tv = tab.tbl;
   scheduleSaveSession();
   if (!TAURI) {
-    tv.loading = false; tv.error = '当前为浏览器预览，表数据需要桌面端连接 MySQL';
+    tv.loading = false; tv.error = '当前为浏览器预览，表数据需要桌面端连接数据库';
     if (activeTab() === tab) { renderTableView(); WB.toast(tv.error, 'danger', 4000); }
     return;
   }
@@ -147,15 +151,15 @@ function loadTableData(tab) {
   }
   var seq = ++tv.reqSeq;
   tv.loading = true; tv.error = ''; tv.editing = null;
+  tv.driverKind = tableDriverKind(tab);
   if (activeTab() === tab) renderTableView();
-  TAURI.invoke('table_meta', base).then(function (meta) {
+  api.tableMeta(base).then(function (meta) {
     if (tv.reqSeq !== seq) return null;
     meta = meta || {};
     /* 列可能已被 DROP/RENAME：先按最新 meta.columns 清理失效列筛选，再用清理后的有效 WHERE 请求行，避免 Unknown column 卡死加载 */
     if (meta.columns && meta.columns.length) pruneColFilters(tv, meta.columns);
-    var rowArgs = { host: base.host, port: base.port, user: base.user, password: base.password, db: base.db, table: base.table,
-      whereExpr: tableWhereExpr(tv), orderExpr: tv.orderExpr || '', limit: tv.limit, offset: tv.offset };
-    return TAURI.invoke('table_rows', rowArgs).then(function (rr) { return { meta: meta, rr: rr || {} }; });
+    var rowArgs = Object.assign({}, base, { whereExpr: tableWhereExpr(tv), orderExpr: tv.orderExpr || '', limit: tv.limit, offset: tv.offset });
+    return api.tableRows(rowArgs).then(function (rr) { return { meta: meta, rr: rr || {} }; });
   }).then(function (res) {
     if (!res || tv.reqSeq !== seq) return;
     var meta = res.meta, rr = res.rr;
@@ -176,8 +180,8 @@ function loadTableData(tab) {
       return;
     }
     var cols = ((meta.columns && meta.columns.length ? meta.columns : rr.columns) || []).map(function (c) {
-      return { name: c.name, ty: c.ty || c.type || '', nullable: !!c.nullable, def: c.default, extra: c.extra || '',
-        _pk: !!c.pk, auto: !!c.auto || /auto_increment/i.test(c.extra || ''), generated: !!c.generated, binary: !!c.binary };
+      return { name: c.name, ty: c.ty || c.type || '', kind: c.kind || 'text', nullable: !!c.nullable, def: c.default, extra: c.extra || '',
+        _pk: !!c.pk, auto: !!c.auto, generated: !!c.generated, binary: !!c.binary };
     });
     tv.meta = meta; tv.editable = !!meta.editable; tv.reason = meta.reason || ''; tv.columns = cols;
     /* 行值按列名对齐到 meta.columns（rr.columns 顺序不一致时也不串列，缺列补 null） */
@@ -222,18 +226,19 @@ function newRowPlaceholder(tv, col) {
   if (col.nullable) return 'NULL';
   return '未填';
 }
-function renderTableGrid(tv) {
+function renderTableGrid(tv, dk) {
   var cols = tv.columns || [];
   var rows = tv.rows.concat(tv.newRows);
   var sel = tv.sel;
+  var canFilter = can(dk, 'table.valuesFilter');
   var h = '<table class="result-table tb-table"><thead><tr><th class="rownum" title="行号">#</th>';
   cols.forEach(function (col, c) {
     var sorted = !!(tv.sort && tv.sort.c === c);
     var key = isPkColumn(tv, col) ? '<svg class="ic ic-xs tb-pk" aria-label="主键"><use href="#i-key"/></svg>' : '';
     var binary = isBinaryCol(col);
     var filterOn = !binary && hasColFilter(tv, col.name);
-    var filterBtn = binary ? '' : '<button type="button" class="tb-filter-btn' + (filterOn ? ' is-on' : '') + '" data-tbc="' + c + '" title="按值筛选 ' + esc(col.name) + '" aria-label="按值筛选 ' + esc(col.name) + '" aria-haspopup="dialog">' + FUNNEL_SVG + '</button>';
-    h += '<th class="' + (sorted ? 'is-sorted ' : '') + (binary ? '' : 'has-filter') + '" data-tbc="' + c + '" title="点击按 ' + esc(col.name) + ' 排序（升序 → 降序 → 取消）">' +
+    var filterBtn = (binary || !canFilter) ? '' : '<button type="button" class="tb-filter-btn' + (filterOn ? ' is-on' : '') + '" data-tbc="' + c + '" title="按值筛选 ' + esc(col.name) + '" aria-label="按值筛选 ' + esc(col.name) + '" aria-haspopup="dialog">' + FUNNEL_SVG + '</button>';
+    h += '<th class="' + (sorted ? 'is-sorted ' : '') + ((binary || !canFilter) ? '' : 'has-filter') + '" data-tbc="' + c + '" title="点击按 ' + esc(col.name) + ' 排序（升序 → 降序 → 取消）">' +
       '<span class="tb-colname">' + key + '<span>' + esc(col.name) + '</span>' +
       (sorted ? '<span class="sort-ind">' + (tv.sort.dir === 'asc' ? '▲' : '▼') + '</span>' : '') + '</span>' +
       '<span class="coltype">' + esc(col.ty || '') + '</span>' + filterBtn + '</th>';
@@ -255,7 +260,7 @@ function renderTableGrid(tv) {
       var cls = [];
       var binary = isBinaryCol(col);
       /* 二进制列只读展示后端返回的可读串（HEX/BIN/WKT）：不做数字/日期解析或转换，原样输出 */
-      var kind = binary ? 'text' : realColKind(col.ty);
+      var kind = binary ? 'text' : (col.kind || 'text');
       if (kind === 'num') cls.push('num'); else if (kind === 'date') cls.push('date');
       if (binary) cls.push('tb-bin');
       var html, titleAttr = '';
@@ -303,6 +308,8 @@ function renderTableView() {
   var tab = activeTab();
   if (!tab || tab.kind !== 'table' || !tab.tbl || !tvEls.view) return;
   var tv = tab.tbl;
+  var dk = tableDriverKind(tab);
+  tv.driverKind = dk;
   if (fpState) closeColFilter();
   if (document.activeElement !== tvEls.where) tvEls.where.value = tv.whereExpr || '';
   if (document.activeElement !== tvEls.order) tvEls.order.value = tv.orderExpr || '';
@@ -313,7 +320,7 @@ function renderTableView() {
   if (!tv.meta) {
     tvEls.grid.innerHTML = '<div class="wb-tb-msg' + (tv.error ? ' is-err' : '') + '">' + esc(tv.error || (tv.loading ? '正在加载表数据…' : '暂无数据')) + '</div>';
   } else {
-    tvEls.grid.innerHTML = renderTableGrid(tv);
+    tvEls.grid.innerHTML = renderTableGrid(tv, dk);
   }
   var pc = pendingCounts(tv);
   tvEls.total.textContent = '共 ' + fmtNum(tv.total) + ' 行';
@@ -332,14 +339,17 @@ function renderTableView() {
     : (fullExportJob && fullExportJob.tab === tab ? '正在导出全表 ' + fullExportJob.fetched + '/' + fullExportJob.total + '…' : '');
   var busy = tv.loading || tv.saving;
   var selRow = tv.sel ? findTableRow(tv, tv.sel.rid) : null;
+  var editOk = can(dk, 'table.edit');
+  var canFilter = can(dk, 'table.valuesFilter');
   setTbBtn('refresh', busy);
-  setTbBtn('add', busy || !tv.meta || !tv.editable);
-  setTbBtn('del', busy || !tv.meta || !tv.editable || !selRow);
-  setTbBtn('null', busy || !canSetNull(tv, tv.sel));
-  setTbBtn('commit', busy || !tv.meta || !tv.editable || pc.total === 0);
-  setTbBtn('rollback', busy || !tv.meta || !tv.editable || pc.total === 0);
-  setTbBtn('ddl', tv.saving);
-  setTbBtn('alter', busy || !tv.meta || !tv.editable);
+  setTbBtn('add', busy || !tv.meta || !tv.editable || !editOk);
+  setTbBtn('del', busy || !tv.meta || !tv.editable || !editOk || !selRow);
+  setTbBtn('null', busy || !editOk || !canSetNull(tv, tv.sel));
+  setTbBtn('commit', busy || !tv.meta || !tv.editable || !editOk || pc.total === 0);
+  setTbBtn('rollback', busy || !tv.meta || !tv.editable || !editOk || pc.total === 0);
+  setTbBtn('ddl', tv.saving || !can(dk, 'table.showCreate'));
+  setTbBtn('alter', busy || !tv.meta || !tv.editable || !can(dk, 'alter.table'));
+  if (!canFilter) closeColFilter();
   var exBtn = document.getElementById('tbExportBtn');
   if (exBtn) exBtn.disabled = busy || !tv.meta || !!fullExportJob;
   setTbBtn('prev', busy || (tv.offset || 0) <= 0);
@@ -363,8 +373,9 @@ function updateGridSelection(tv) {
   });
   var busy = tv.loading || tv.saving;
   var selRow = tv.sel ? findTableRow(tv, tv.sel.rid) : null;
-  setTbBtn('del', busy || !tv.meta || !tv.editable || !selRow);
-  setTbBtn('null', busy || !canSetNull(tv, tv.sel));
+  var editOk = can(tv.driverKind, 'table.edit');
+  setTbBtn('del', busy || !tv.meta || !tv.editable || !editOk || !selRow);
+  setTbBtn('null', busy || !editOk || !canSetNull(tv, tv.sel));
   var nullBtn = tvEls.view.querySelector('[data-tb="null"]');
   if (nullBtn) nullBtn.title = !selRow ? '先选中一个单元格' : (tv.sel && tv.columns[tv.sel.c] && !tv.columns[tv.sel.c].nullable ? '该列 NOT NULL，不能设为 NULL' : '把选中单元格设为 NULL（仅 nullable 可写列）；清空输入框是空字符串');
 }
@@ -373,6 +384,7 @@ function updateGridSelection(tv) {
 function applyTableCellValue(tab, row, col, c, raw) {
   var tv = tab.tbl;
   if (tv.loading || tv.saving) return;
+  if (!requireCap(tableDriverKind(tab), 'table.edit', '表数据编辑')) return;
   if (row.isNew) {
     if (!colWritableNew(tv, col)) return;
     row.vals[c] = raw;
@@ -381,7 +393,7 @@ function applyTableCellValue(tab, row, col, c, raw) {
     if (row.deleted || !colWritable(tv, col)) return;
     row.cur[c] = sameCellVal(raw, row.orig[c]) ? row.orig[c] : raw;
   }
-  if (raw === '' && (realColKind(col.ty) === 'num' || realColKind(col.ty) === 'date')) {
+  if (raw === '' && ((col.kind || 'text') === 'num' || (col.kind || 'text') === 'date')) {
     WB.toast('“' + col.name + '”为空字符串（不是 NULL）；如需 NULL 请用「设为 NULL」', 'info', 2800);
   }
   refreshTableDirty(tab);
@@ -389,6 +401,7 @@ function applyTableCellValue(tab, row, col, c, raw) {
 function startTableCellEdit(tab, rid, c) {
   var tv = tab.tbl;
   if (tv.loading || tv.saving || tv.editing) return;
+  if (!requireCap(tableDriverKind(tab), 'table.edit', '表数据编辑')) return;
   var row = findTableRow(tv, rid), col = tv.columns[c];
   if (!row || !col) return;
   tv.sel = { rid: rid, c: c };
@@ -447,6 +460,7 @@ function cancelTableCellEdit(tab, input) {
 function tableAddRow(tab) {
   var tv = tab.tbl;
   if (tv.loading || tv.saving) return;
+  if (!requireCap(tableDriverKind(tab), 'table.edit', '表数据编辑')) return;
   if (!tv.meta || !tv.editable) return;
   if (!tv.columns.length) { WB.toast('该表没有可编辑的列', 'info'); return; }
   var nr = { rid: ++tv.ridSeq, isNew: true, vals: {}, touched: {} };
@@ -464,6 +478,7 @@ function tableAddRow(tab) {
 function tableToggleDelete(tab) {
   var tv = tab.tbl;
   if (tv.loading || tv.saving) return;
+  if (!requireCap(tableDriverKind(tab), 'table.edit', '表数据编辑')) return;
   if (!tv.meta || !tv.editable) return;
   var row = tv.sel ? findTableRow(tv, tv.sel.rid) : null;
   if (!row) { WB.toast('先选中要删除的行', 'info', 2200); return; }
@@ -486,6 +501,7 @@ function tableToggleDelete(tab) {
 function tableSetNull(tab) {
   var tv = tab.tbl;
   if (tv.loading || tv.saving) return;
+  if (!requireCap(tableDriverKind(tab), 'table.edit', '表数据编辑')) return;
   var sel = tv.sel;
   if (!sel) { WB.toast('先选中一个单元格', 'info', 2200); return; }
   var row = findTableRow(tv, sel.rid), col = tv.columns[sel.c];
@@ -547,6 +563,7 @@ function buildTableEdits(tv, pkIdx) {
 function commitTableEdits(tab) {
   var tv = tab.tbl;
   if (!tv.meta || !tv.editable || tv.saving || tv.loading) return;
+  if (!requireCap(tableDriverKind(tab), 'table.edit', '表数据编辑')) return;
   var pc = pendingCounts(tv);
   if (!pc.total) { WB.toast('没有未提交修改', 'info', 2200); return; }
   var pkIdx = tablePkIdx(tv);
@@ -558,7 +575,7 @@ function commitTableEdits(tab) {
   tv.saving = true;
   tv.error = '';
   renderTableView();
-  TAURI.invoke('table_apply_edits', { host: base.host, port: base.port, user: base.user, password: base.password, db: base.db, table: base.table, edits: edits }).then(function (res) {
+  api.tableApplyEdits(Object.assign({}, base, { edits: edits })).then(function (res) {
     tv.saving = false;
     res = res || {};
     /* 成功：清空本地 pending，再拉取当前页（WHERE / ORDER BY / 分页保持不变） */
@@ -581,11 +598,12 @@ function commitTableEdits(tab) {
 function openTableDDL(tab) {
   var tv = tab.tbl;
   if (tv.saving) return;
+  if (!requireCap(tableDriverKind(tab), 'table.showCreate', '查看建表 DDL')) return;
   tv.editing = null;
   var q = BT + BT;
   var sql = 'SHOW CREATE TABLE ' + BT + String(tab.db).split(BT).join(q) + BT + '.' + BT + String(tab.table).split(BT).join(q) + BT + ';';
   /* 新建控制台并填入 SQL，再走现有 runQuery 真实执行路径 */
-  if (!createConsole({ db: tab.db, dsId: tab.dsId || '' })) return;
+  if (!createConsole({ db: tab.db, dsId: tab.dsId || '', driverKind: tab.driverKind || tableDriverKind(tab) })) return;
   edSetValue(sql);
   if (!ed) { var ct = activeTab(); if (ct) ct.sql = sql; }
   if (REAL_MODE && ed) runQuery();

@@ -59,6 +59,7 @@ function exportTableData(tab, fmt) {
   var tv = tab.tbl;
   if (tv.loading || tv.saving) return;
   if (!tv.meta || !tv.columns.length) { WB.toast('表数据尚未加载', 'info', 2200); return; }
+  if (fmt === 'sql' && !requireCap(tableDriverKind(tab), 'export.sqlInsert', '生成 SQL INSERT')) return;
   var cols = tv.columns;
   var rows = [];
   tv.rows.forEach(function (row) { if (!row.deleted) rows.push(row.cur); });
@@ -92,7 +93,10 @@ function fullExportEnd(job) {
 }
 /* ponytail: 全表分批读取，但前端仍在内存聚合整表文本后一次下载；百万行级应改为边取边流式写文件 */
 function exportFullTable(tab, fmt) {
-  if (!TAURI) { WB.toast('当前为浏览器预览，全表导出需要桌面端连接 MySQL', 'info', 3200); return; }
+  var dk = tableDriverKind(tab);
+  if (!requireCap(dk, 'export.fullTable', '导出全表')) return;
+  if (fmt === 'sql' && !requireCap(dk, 'export.sqlInsert', '生成 SQL INSERT')) return;
+  if (!TAURI) { WB.toast('当前为浏览器预览，全表导出需要桌面端连接数据库', 'info', 3200); return; }
   var tv = tab && tab.tbl;
   if (!tv || tv.loading || tv.saving) { WB.toast('表数据正在加载或提交中，请稍候', 'info', 2400); return; }
   if (!tv.meta) { WB.toast('表数据尚未加载', 'info', 2200); return; }
@@ -108,17 +112,16 @@ function exportFullTable(tab, fmt) {
   paintFullExportProgress();
   WB.toast('正在导出全表 ' + (fmt === 'sql' ? 'SQL INSERT' : String(fmt).toUpperCase()) + '…', 'info', 2200);
   /* 捕获发起时的 WHERE/ORDER；后端 open 时固定只读快照，只含已提交数据 */
-  var openArgs = { host: base.host, port: base.port, user: base.user, password: base.password, db: base.db, table: base.table,
-    whereExpr: tableWhereExpr(tv), orderExpr: tv.orderExpr || '', pageSize: FULL_EXPORT_PAGE };
+  var openArgs = Object.assign({}, base, { whereExpr: tableWhereExpr(tv), orderExpr: tv.orderExpr || '', pageSize: FULL_EXPORT_PAGE });
   var rows = [];
-  TAURI.invoke('table_export_open', openArgs).then(function (open) {
+  api.tableExportOpen(openArgs).then(function (open) {
     open = open || {};
     job.sessionId = open.sessionId || null;
     job.total = Number(open.total) || 0;
     if (!job.sessionId) throw new Error('后端未返回导出会话');
     paintFullExportProgress();
     function nextBatch() {
-      return TAURI.invoke('table_export_fetch', { sessionId: job.sessionId }).then(function (batch) {
+      return api.tableExportFetch(job.sessionId).then(function (batch) {
         batch = batch || {};
         var got = Array.isArray(batch.rows) ? batch.rows : [];
         /* 分页完整性校验：每批 offset 必须等于已收行数；异常直接抛给 catch（不下载半截、尝试关闭会话） */
@@ -149,7 +152,7 @@ function exportFullTable(tab, fmt) {
   }).catch(function (e) {
     var msg = errText(e), sid = job.sessionId;
     job.sessionId = null;
-    if (sid) { try { TAURI.invoke('table_export_close', { sessionId: sid }).catch(function () {}); } catch (x) { /* ignore */ } }
+    if (sid) { try { api.tableExportClose(sid).catch(function () {}); } catch (x) { /* ignore */ } }
     fullExportEnd(job);
     WB.toast('导出全表失败：' + shortErr(msg), 'danger', 5200);
   });

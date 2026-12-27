@@ -296,10 +296,9 @@ body { overflow: hidden; }
 .blue { color: var(--wb-blue); }
 
 /* 数据库徽标 Pg / My */
-.dbadge { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 4px; color: #fff; font: 700 8px/1 'JetBrains Mono', 'Cascadia Code', Consolas, monospace; flex: none; }
-.dbadge--pg { background: var(--wb-dbpg); }
-.dbadge--my { background: var(--wb-dbmy); }
-.dbadge--mysql { background: var(--wb-dbmy); }
+/* 驱动徽标：颜色/文本/标题由 descriptor.badge 内联或回退中性色；未知驱动 ? 灰徽标 */
+.dbadge { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 4px; color: #fff; font: 700 8px/1 'JetBrains Mono', 'Cascadia Code', Consolas, monospace; flex: none; background: #6b7280; }
+.dbadge--unknown { background: #6b7280; }
 
 /* ============================================================
    菜单栏

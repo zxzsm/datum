@@ -3,7 +3,7 @@ use sqlx::Row;
 
 use crate::dto::{ColumnInfo, TableColumnMeta, TableMeta};
 use crate::error::AppError;
-use super::codec::is_binary_type;
+use super::codec::{is_binary_type, value_kind};
 use super::sql::{esc_id, ColDef};
 
 pub(crate) async fn table_type(
@@ -21,12 +21,23 @@ pub(crate) async fn table_type(
     .map_err(|e| AppError::driver(e.to_string()))
 }
 
+/// MySQL 系统库由驱动剔除（命名空间列表只返回用户库；与旧前端树的过滤口径一致）
+fn is_system_db(name: &str) -> bool {
+    ["information_schema", "mysql", "performance_schema", "sys"]
+        .iter()
+        .any(|s| name.eq_ignore_ascii_case(s))
+}
+
 pub(crate) async fn list_databases(pool: &MySqlPool) -> Result<Vec<String>, AppError> {
     let rows: Vec<(String,)> = sqlx::query_as("SHOW DATABASES")
         .fetch_all(pool)
         .await
         .map_err(|e| AppError::driver(e.to_string()))?;
-    Ok(rows.into_iter().map(|r| r.0).collect())
+    Ok(rows
+        .into_iter()
+        .map(|r| r.0)
+        .filter(|name| !is_system_db(name))
+        .collect())
 }
 
 pub(crate) async fn list_tables(pool: &MySqlPool, db: &str) -> Result<Vec<String>, AppError> {
@@ -125,6 +136,7 @@ pub(crate) async fn read_table_meta(
         }
         columns.push(TableColumnMeta {
             name,
+            kind: value_kind(&ty),
             ty,
             nullable,
             default_value,
@@ -195,4 +207,19 @@ pub(crate) async fn read_col_defs(
         });
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn system_databases_are_filtered_case_insensitively() {
+        for name in ["information_schema", "mysql", "performance_schema", "sys", "MYSQL", "Sys"] {
+            assert!(is_system_db(name), "{name}");
+        }
+        for name in ["shop", "mysql_app", "sys_log", "information_schema_copy", ""] {
+            assert!(!is_system_db(name), "{name}");
+        }
+    }
 }

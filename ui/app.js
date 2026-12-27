@@ -70,6 +70,7 @@ var WB = (function () {
   function filter() {
     var q = input.value.trim().toLowerCase();
     filtered = items.filter(function (it) {
+      if (it.cap && WB.can && !WB.can(it.cap)) return false;
       return (it.label + ' ' + it.cat + ' ' + it.id).toLowerCase().indexOf(q) >= 0;
     });
     sel = 0;

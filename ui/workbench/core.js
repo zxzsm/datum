@@ -21,19 +21,28 @@ function colsOf(name) {
 }
 
 var PG_SCHEMAS = [['crm_pub', '0/5'], ['demo', '0/3'], ['postgres', '1/3'], ['prj_spic', '0/6'], ['rxsop_601', '5']];
+/* 预览夹具（仅 !REAL_MODE 演示）：与真实树同一节点模型 {id,kind,dsId,driverKind,conn,namespace,...}；真实路径不使用此数据 */
+function previewConn(kind) { return { kind: kind, options: {} }; }
+function previewNsNode(id, driverKind, ns, extra) {
+  var n = { id: id, kind: 'namespace', dsId: id === 'sc-dd' || id === 'sc-hs-crm' || id === 'sc-hs-test' ? 'ds-mysql' : 'ds-pg-prd', driverKind: driverKind, conn: previewConn(driverKind), namespace: ns, label: ns, children: [] };
+  if (extra) Object.keys(extra).forEach(function (k) { n[k] = extra[k]; });
+  return n;
+}
 var TREE = [
-  { id: 'ds-pg-prd', kind: 'ds', ds: 'pg', label: 'sd-pg-prd', badge: '5', children: PG_SCHEMAS.map(function (s) { return { id: 'pgs-' + s[0], kind: 'schema', ds: 'pg', label: s[0], badge: s[1], children: [] }; }).concat([{ id: 'grp-srv', kind: 'folder', label: '服务器对象', children: [] }]) },
-  { id: 'ds-pg-dev', kind: 'ds', ds: 'pg', label: 'sd-pg-dev', badge: '8', children: [] },
-  { id: 'ds-mysql', kind: 'ds', ds: 'mysql', label: 'sd-mysql-dev', badge: '12', children: [
-    { id: 'sc-dd', kind: 'schema', ds: 'mysql', schema: 'dd_openauthdb', label: 'dd_openauthdb', children: [] },
-    { id: 'sc-hs-crm', kind: 'schema', ds: 'mysql', schema: 'hs_crm', label: 'hs_crm', children: [] },
-    { id: 'sc-hs-test', kind: 'schema', ds: 'mysql', schema: 'hs_test', label: 'hs_test', children: [
-      { id: 'grp-tables', kind: 'folder', ds: 'mysql', schema: 'hs_test', label: '表', badge: '49', children: TABLES.map(function (t) {
-        return { id: 't-' + t, kind: 'table', ds: 'mysql', schema: 'hs_test', label: t, children: colsOf(t).map(function (c) {
-          return { id: 'col-' + t + '-' + c.name, kind: 'column', label: c.name, type: c.type, pk: c.pk, uq: c.uq, children: null };
+  { id: 'ds-pg-prd', kind: 'ds', dsId: 'ds-pg-prd', driverKind: 'pg', conn: previewConn('pg'), label: 'sd-pg-prd', badge: '5', children: PG_SCHEMAS.map(function (s) {
+    return previewNsNode('pgs-' + s[0], 'pg', s[0], { badge: s[1] });
+  }).concat([{ id: 'grp-srv', kind: 'folder', dsId: 'ds-pg-prd', driverKind: 'pg', label: '服务器对象', children: [] }]) },
+  { id: 'ds-pg-dev', kind: 'ds', dsId: 'ds-pg-dev', driverKind: 'pg', conn: previewConn('pg'), label: 'sd-pg-dev', badge: '8', children: [] },
+  { id: 'ds-mysql', kind: 'ds', dsId: 'ds-mysql', driverKind: 'mysql', conn: previewConn('mysql'), label: 'sd-mysql-dev', badge: '12', children: [
+    previewNsNode('sc-dd', 'mysql', 'dd_openauthdb', { dsId: 'ds-mysql' }),
+    previewNsNode('sc-hs-crm', 'mysql', 'hs_crm', { dsId: 'ds-mysql' }),
+    previewNsNode('sc-hs-test', 'mysql', 'hs_test', { dsId: 'ds-mysql', children: [
+      { id: 'grp-tables', kind: 'folder', dsId: 'ds-mysql', driverKind: 'mysql', namespace: 'hs_test', label: '表', badge: '49', children: TABLES.map(function (t) {
+        return { id: 't-' + t, kind: 'table', dsId: 'ds-mysql', driverKind: 'mysql', conn: previewConn('mysql'), namespace: 'hs_test', label: t, children: colsOf(t).map(function (c) {
+          return { id: 'col-' + t + '-' + c.name, kind: 'column', dsId: 'ds-mysql', driverKind: 'mysql', conn: previewConn('mysql'), namespace: 'hs_test', table: t, label: c.name, type: c.type, pk: c.pk, uq: c.uq, children: null };
         }) };
       }) }
-    ] }
+    ] })
   ] }
 ];
 var INIT_EXPANDED = ['ds-pg-prd', 'ds-mysql', 'sc-hs-crm', 'sc-hs-test', 'grp-tables'];

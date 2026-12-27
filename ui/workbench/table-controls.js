@@ -175,8 +175,7 @@ function loadColFilterValues(tab, st) {
   var base;
   try { base = tableReqBase(tab); } catch (e) { st.loading = false; st.error = '加载可选值失败：' + errText(e); renderColFilterList(); return; }
   var seq = st.seq;
-  TAURI.invoke('table_values', { host: base.host, port: base.port, user: base.user, password: base.password, db: base.db, table: base.table,
-    column: st.colName, whereExpr: tableWhereExpr(tab.tbl, st.colName), limit: 200 }).then(function (res) {
+  api.tableValues(Object.assign({}, base, { column: st.colName, whereExpr: tableWhereExpr(tab.tbl, st.colName), limit: 200 })).then(function (res) {
     if (fpState !== st || st.seq !== seq) return;
     var vals = (res && res.values) || [];
     st.values = vals.map(function (v) { return (v === null || v === undefined) ? null : String(v); });
@@ -218,7 +217,8 @@ function openColFilter(tab, c) {
   var tv = tab && tab.tbl, col = tv && tv.columns[c];
   if (!col || !tv.meta || isBinaryCol(col)) return;
   if (fpState && fpState.tab === tab && fpState.c === c) { closeColFilter(); return; }
-  if (!TAURI) { WB.toast('当前为浏览器预览，列值筛选需要桌面端连接 MySQL', 'info', 3000); return; }
+  if (!requireCap(tableDriverKind(tab), 'table.valuesFilter', '列值筛选')) return;
+  if (!TAURI) { WB.toast('当前为浏览器预览，列值筛选需要桌面端连接数据库', 'info', 3000); return; }
   if (tv.loading || tv.saving) { WB.toast(tv.saving ? '正在提交修改，请稍候' : '表数据正在加载中，请稍候', 'info', 2200); return; }
   closeColFilter();
   var th = tvEls.grid.querySelector('th[data-tbc="' + c + '"]');

@@ -12,8 +12,7 @@ var ALTER_TYPE_CHOICES = DDL_TYPES.concat(ALTER_TYPE_EXTRA);
 var alter = { tab: null, rows: [], busy: false, previewOk: false, previewSeq: 0, execSeq: 0, timer: 0 };
 
 function alterBase(tab) {
-  var b = tableReqBase(tab);
-  return { host: b.host, port: b.port, user: b.user, password: b.password, db: b.db, table: b.table };
+  return tableReqBase(tab);
 }
 function alterNormTy(s) { return String(s || '').toLowerCase().replace(/\s+/g, ''); }
 function alterTypeParts(ty) {
@@ -136,13 +135,13 @@ function scheduleAlterPreview() {
     if (!curOps.length) { alterPreview.value = ''; setAlterStatus('', '尚未修改列定义'); return; }
     var base;
     try { base = alterBase(tab); } catch (e) { alterPreview.value = ''; setAlterStatus('err', '预览失败：' + errText(e)); return; }
-    TAURI.invoke('alter_table', Object.assign({ dryRun: true, ops: curOps }, base)).then(function (res) {
+    api.alterTable(Object.assign({ dryRun: true, ops: curOps }, base)).then(function (res) {
       if (seq !== alter.previewSeq || alter.tab !== tab) return;
       var sql = res && typeof res.sql === 'string' ? res.sql : '';
       if (!sql) { alterPreview.value = ''; setAlterStatus('err', '预览失败：后端未返回 SQL'); return; }
       alterPreview.value = sql;
       alter.previewOk = true;
-      setAlterStatus('ok', 'SQL 预览已生成（权限/索引/类型长度由 MySQL 在执行时校验）');
+      setAlterStatus('ok', 'SQL 预览已生成（权限/索引/类型长度由数据库在执行时校验）');
       alterSyncButtons();
     }, function (e) {
       if (seq !== alter.previewSeq || alter.tab !== tab) return;
@@ -155,7 +154,8 @@ function scheduleAlterPreview() {
 }
 
 function openAlterDialog(tab) {
-  if (!TAURI) { WB.toast('当前为浏览器预览，改表需要桌面端连接 MySQL', 'info', 3200); return; }
+  if (!requireCap(tableDriverKind(tab), 'alter.table', '修改表结构')) return;
+  if (!TAURI) { WB.toast('当前为浏览器预览，改表需要桌面端连接数据库', 'info', 3200); return; }
   var tv = tab && tab.tbl;
   if (!tv || !tv.meta || tv.loading || tv.saving) { WB.toast('表数据正在加载或提交中，请稍候', 'info', 2400); return; }
   if (blockIfPending(tab)) return;
@@ -165,7 +165,8 @@ function openAlterDialog(tab) {
   alter.previewSeq++; alter.execSeq++;
   alter.tab = tab; alter.rows = tv.columns.map(alterRowOf);
   alter.busy = false; alter.previewOk = false;
-  alterTarget.textContent = tab.db + '.' + tab.table + (tab.conn ? '（' + tab.conn.user + '@' + tab.conn.host + ':' + tab.conn.port + '）' : '');
+  var dk = tableDriverKind(tab), desc = driverOf(dk);
+  alterTarget.textContent = tab.db + '.' + tab.table + (desc ? '（' + desc.label + '）' : '');
   alterPreview.value = '';
   renderAlterRows();
   setAlterStatus('', '尚未修改列定义：编辑已有列、删除列或添加新列后，将由后端 dry-run 实时生成 ALTER SQL');
@@ -185,11 +186,11 @@ function closeAlterDialog() {
 }
 /* 成功后的树刷新：只刷新已在树中加载出来的目标表节点（列列表），未展开的 schema 下次展开自然取最新元数据 */
 function alterFindNode(tab) {
-  var hit = null, c = tab.conn || {};
+  var hit = null;
   (function walk(nodes) {
     for (var i = 0; i < nodes.length && !hit; i++) {
       var n = nodes[i];
-      if (n.kind === 'table' && n.label === tab.table && n.schema === tab.db && n.host === c.host && String(n.port) === String(c.port) && n.user === c.user) { hit = n; break; }
+      if (n.kind === 'table' && n.label === tab.table && n.namespace === tab.db && String(n.dsId === undefined || n.dsId === null ? '' : n.dsId) === String(tab.dsId || '')) { hit = n; break; }
       if (n.children && n.children.length) walk(n.children);
     }
   })(TREE);
@@ -212,7 +213,7 @@ function alterSubmit() {
   alter.busy = true;
   renderAlterRows();
   setAlterStatus('', '正在执行 ALTER TABLE…');
-  TAURI.invoke('alter_table', Object.assign({ dryRun: false, ops: ops }, base)).then(function (res) {
+  api.alterTable(Object.assign({ dryRun: false, ops: ops }, base)).then(function (res) {
     if (seq !== alter.execSeq || alter.tab !== tab) return;
     alter.busy = false;
     var doneSql = res && typeof res.sql === 'string' ? res.sql : sql;

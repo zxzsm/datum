@@ -1,6 +1,6 @@
 use crate::dto::{AlterOp, AlterReq, AlterResult, ConnSpec};
 use crate::error::AppError;
-use crate::service::with_session;
+use crate::service::{db_binding, with_session};
 
 pub(crate) async fn alter_table(
     spec: &ConnSpec,
@@ -15,5 +15,5 @@ pub(crate) async fn alter_table(
         ops,
         dry_run,
     };
-    with_session(spec, Some(db), |s| async move { s.alter(&req).await }).await
+    with_session(spec, db_binding(db), |s| async move { s.alter(&req).await }).await
 }

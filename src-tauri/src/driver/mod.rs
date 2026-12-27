@@ -1,14 +1,16 @@
 use std::future::Future;
 
 use crate::dto::{
-    AlterReq, AlterResult, ApplyEditsReq, ColumnInfo, EditResult, ExportReq, StmtMode, StmtResult,
-    StmtSpan, StmtVerdict, TableExportBatch, TableExportOpen, TableMeta, TableRows, TableRowsReq,
-    TableValues, TableValuesReq,
+    AlterReq, AlterResult, ApplyEditsReq, ColumnInfo, DriverDescriptor, EditResult, ExportReq,
+    StmtMode, StmtResult, StmtSpan, StmtVerdict, TableExportBatch, TableExportOpen, TableMeta,
+    TableRows, TableRowsReq, TableValues, TableValuesReq,
 };
 use crate::error::AppError;
 
 mod mysql;
 pub(crate) use mysql::{MySqlDriver, MySqlSession};
+#[cfg(test)]
+pub(crate) use mysql::test_cancel_handle;
 
 /// 将一个枚举句柄的方法调用转发给当前唯一的驱动变体（新增驱动时在对应枚举加变体即可）
 macro_rules! forward_async {
@@ -21,8 +23,14 @@ macro_rules! forward_async {
 
 /// 驱动：会话创建与纯函数词法/守卫入口
 pub(crate) trait Driver: Send + Sync {
+    /// 驱动描述符（表单 schema/能力/ddl/editor 词表）
+    fn descriptor(&self) -> DriverDescriptor;
+
+    /// 校验并规范化 options：缺省补默认值、未知键/类型错误报 InvalidInput（不回显密码或整段 options）
+    fn normalize_options(&self, raw: &serde_json::Value) -> Result<serde_json::Value, AppError>;
+
     /// 新建一个逻辑会话（固定一条物理连接；不缓存不共享）。
-    /// binding：表级命令传入的命名空间绑定；查询/事务/元数据命令为 None。
+    /// binding：本次调用的命名空间覆盖（非空则优先于 options.defaultDb）。
     fn connect(
         &self,
         options: &serde_json::Value,
@@ -111,6 +119,21 @@ pub(crate) enum DriverHandle {
 }
 
 impl DriverHandle {
+    pub(crate) fn descriptor(&self) -> DriverDescriptor {
+        match self {
+            Self::MySql(x) => x.descriptor(),
+        }
+    }
+
+    pub(crate) fn normalize_options(
+        &self,
+        raw: &serde_json::Value,
+    ) -> Result<serde_json::Value, AppError> {
+        match self {
+            Self::MySql(x) => x.normalize_options(raw),
+        }
+    }
+
     pub(crate) async fn connect(
         &self,
         options: &serde_json::Value,

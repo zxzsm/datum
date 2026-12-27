@@ -7,7 +7,7 @@ use crate::dto::{
     TableValues, TableValuesReq,
 };
 use crate::error::AppError;
-use super::codec::{bigint_strings, cell_json};
+use super::codec::{bigint_strings, cell_json, stmt_col};
 use super::conn::MySqlSession;
 use super::meta::read_table_meta;
 use super::sql::{esc_id, has_top_level_semicolon};
@@ -100,20 +100,14 @@ pub(crate) async fn table_rows(
             cols = first
                 .columns()
                 .iter()
-                .map(|c| StmtCol {
-                    name: c.name().to_string(),
-                    ty: c.type_info().name().to_string(),
-                })
+                .map(|c| stmt_col(c.name(), c.type_info().name()))
                 .collect();
         } else if let Ok(desc) = (&mut *tx).describe(&data_sql).await {
             // 0 行结果拿不到首行元数据 → 同 exec_stmt 用 COM_STMT_PREPARE 探测列定义
             cols = desc
                 .columns()
                 .iter()
-                .map(|c| StmtCol {
-                    name: c.name().to_string(),
-                    ty: c.type_info().name().to_string(),
-                })
+                .map(|c| stmt_col(c.name(), c.type_info().name()))
                 .collect();
         }
         let mut rows: Vec<Vec<serde_json::Value>> = Vec::new();

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use crate::driver::ExportHandle;
 use crate::dto::{ConnSpec, ExportReq, TableExportBatch, TableExportOpen};
 use crate::error::AppError;
-use crate::service::open_session;
+use crate::service::{db_binding, open_session};
 
 /* ============ 全表导出会话注册表（只读快照、分批读取） ============ */
 
@@ -65,7 +65,7 @@ pub(crate) async fn table_export_open(
     };
     reap_exports(state).await;
     // 导出游标由驱动建立并拥有自己的固定连接；失败时驱动已回滚并关闭连接
-    let session = open_session(spec, Some(db)).await?;
+    let session = open_session(spec, db_binding(db)).await?;
     let (mut open, job) = session.export_start(&req).await?;
     open.session_id = format!("exp-{}", EXPORT_SEQ.fetch_add(1, Ordering::Relaxed));
     let id = open.session_id.clone();

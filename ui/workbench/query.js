@@ -23,6 +23,7 @@ function explainQuery() {
   if (!requireConsoleTab()) return;
   if (state.running) return;
   if (!activeTab()) { WB.toast('没有控制台，先新建查询控制台', 'info'); return; }
+  if (!requireCap(currentDriverKind(), 'query.explain', '执行计划（EXPLAIN）')) return;
   var target = getRunSql();
   if (!target) { if (!getRunSql._toasted) WB.toast('当前没有可执行的 SQL 语句', 'info', 2400); return; }
   var stmts = splitSqlStatements(target);
@@ -46,7 +47,7 @@ function execConsoleSql(sql, explain) {
   state.running = true;
   btnRun.classList.add('is-running');
   btnRun.disabled = true;
-  btnStop.disabled = false;
+  btnStop.disabled = !can(currentDriverKind(), 'query.cancel');
   setBand('warning', '正在执行…', ['等待结果'], true);
   paneOut.innerHTML = '';
   runTimer = setTimeout(function () { finishRun(sql); }, 220);
@@ -279,11 +280,13 @@ function stopQuery() {
   if (!state.running) { WB.toast('当前没有正在执行的语句', 'info'); return; }
   if (REAL_MODE) {
     if (state.cancelling) return;
+    var cancelKind = (state.runConn && state.runConn.kind) || currentDriverKind();
+    if (!can(cancelKind, 'query.cancel')) { WB.toast('当前驱动不支持取消查询', 'info', 2600); return; }
     state.cancelling = true;
     setBand('warning', '正在停止…', ['发送取消请求'], true);
     var en = state.runConn || activeConn(); /* 以发起执行时的连接为准（切换 tab 后仍能停对查询） */
     if (!en) { state.cancelling = false; stopRunUI(); return; }
-    TAURI.invoke('cancel_query', { host: en.host, port: en.port, user: en.user, password: en.password }).catch(function (e) {
+    api.cancelQuery().catch(function (e) {
       if (!state.cancelling) return;
       state.cancelling = false;
       setBand('warning', '正在执行…', ['等待结果'], true);
@@ -298,6 +301,7 @@ function stopQuery() {
 }
 
 /* ============ 真实执行（Tauri run_query，REAL_MODE 专用） ============ */
+/* Phase 1 将删除的旧类型启发式：真实结果/表列现已改用后端 col.kind（缺省 text） */
 function realColKind(ty) {
   var t = String(ty || '').toUpperCase();
   if (/DATE|TIME/.test(t)) return 'date';
@@ -306,7 +310,7 @@ function realColKind(ty) {
 }
 
 function selDbInfo() {
-  /* 树选中节点向上找：最近 schema 层 = 库名，最近 ds 层 = 数据源 id */
+  /* 树选中节点向上找：最近 namespace 层 = 命名空间，最近 ds 层 = 数据源 id */
   var path = null;
   (function walk(nodes, acc) {
     if (path) return;
@@ -317,24 +321,28 @@ function selDbInfo() {
       acc.pop();
     }
   })(TREE, []);
-  var db = null, dsId = null;
+  var db = null, dsId = null, driverKind = '';
   (path || []).forEach(function (m) {
-    if (m.kind === 'schema') db = m.schema;
-    if (m.kind === 'ds') dsId = String(m.id).replace(/^rds-/, '');
+    if (m.kind === 'namespace') db = m.namespace || m.label || null;
+    if (m.kind === 'ds') {
+      dsId = (m.dsId !== undefined && m.dsId !== null) ? String(m.dsId) : String(m.id).replace(/^rds-/, '');
+      if (m.driverKind) driverKind = m.driverKind;
+    }
+    if (!driverKind && m.driverKind) driverKind = m.driverKind;
   });
-  return { db: db, dsId: dsId };
+  return { db: db, dsId: dsId, driverKind: driverKind };
 }
 function findDsEntry() {
   /* 连接来源：树选中节点向上找 ds 层 → 对应 dsList 条目；无选中 → 第一个条目 */
   var info = selDbInfo();
-  var entry = info.dsId ? dsList.filter(function (x) { return x.id === info.dsId; })[0] : null;
+  var entry = info.dsId ? dsEntryById(info.dsId) : null;
   return entry || dsList[0] || null;
 }
 function activeConn() {
   /* 当前控制台所用连接：tab 绑定的数据源 → 退回树选中/第一条 */
   var tab = activeTab();
-  var en = (tab && tab.dsId) ? dsList.filter(function (x) { return x.id === tab.dsId; })[0] : null;
-  return en || findDsEntry();
+  if (tab && tab.dsId) return dsEntryById(tab.dsId);
+  return findDsEntry();
 }
 
 function stmtLabel(s) { return s.kind === 'select' ? 'SELECT' : 'DML'; }
@@ -359,25 +367,32 @@ function runReal(sql, explainOpt) {
   if (!realStmts.length) { WB.toast('没有可执行的 SQL', 'warning', 2400); return; }
   if (state.txBusy) { WB.toast('事务操作进行中，请稍候', 'info', 2200); return; }
   var en = activeConn();
-  var defDb = (tab && tab.db) ? tab.db : (en ? (en.default_db || '') : '');
   if (!en) {
     setBand('warning', '未连接', ['尚无数据源'], true);
     setCheck('warn', '请先创建数据源');
-    WB.toast('请先新建数据源：左上角 ＋ → 数据源 → MySQL', 'danger', 4200);
+    WB.toast('请先新建数据源：左上角 ＋ → 数据源', 'danger', 4200);
     return;
   }
+  var conn = connOfEntry(en);
+  var connKind = conn.kind;
+  /* 顶层 defaultDb 是本次调用的命名空间绑定（不写回 options）；空则由驱动使用 options 默认命名空间 */
+  var defDb = (tab && tab.db) ? tab.db : '';
   var txMode = tab.tx || 'auto';
+  if (txMode === 'manual' && !can(connKind, 'transaction.manual')) txMode = 'auto';
+  if (txMode === 'ro' && !can(connKind, 'query.readonly')) {
+    WB.toast('当前驱动（' + driverLabel(connKind) + '）不支持只读模式', 'info', 2800);
+    return;
+  }
   /* R3/R8：显式 explain 标志（Explain 按钮单条）或普通 Run 仅整批单条 EXPLAIN 才走计划；多语句批次按普通结果/汇总 */
   var explain = explainOpt === true || (realStmts.length === 1 && isExplainSql(sql));
-  var connArgs = { host: en.host, port: en.port, user: en.user, password: en.password, defaultDb: defDb };
   /* R6：所有前置校验（空/无可执行/txBusy/无数据源）通过，确实要 invoke 之前才记历史 */
   recordQueryHistory(sql);
   state.running = true;
   state.cancelling = false;
-  state.runConn = { host: en.host, port: en.port, user: en.user, password: en.password };
+  state.runConn = conn;
   btnRun.classList.add('is-running');
   btnRun.disabled = true;
-  btnStop.disabled = false;
+  btnStop.disabled = !can(connKind, 'query.cancel');
   setBand('warning', '正在执行…', ['等待结果'], true);
   paneOut.innerHTML = '';
   var p, txAborted = false, txSid = null;
@@ -386,27 +401,27 @@ function runReal(sql, explainOpt) {
     /* 手动事务：本 tab 没有会话先 tx_open，再在会话连接上 tx_query；语句失败会话保持 */
     if (tab.txSession) {
       txSid = tab.txSession;
-      p = TAURI.invoke('tx_query', { sessionId: tab.txSession, sql: sql });
+      p = api.txQuery(tab.txSession, sql);
     } else {
       /* 等启动时的遗留事务清理结束后再开新会话，避免旧页面刷新残留的行锁挡住 tx_open */
-      p = txResetGate.then(function () { return TAURI.invoke('tx_open', connArgs); }).then(function (sid) {
+      p = txResetGate.then(function () { return api.txOpen(conn, defDb); }).then(function (sid) {
         /* resolve 时复核：发起 tab 仍在、仍为手动模式、未被取消、库/schema 绑定未变（R2）；否则立即 best-effort 回滚丢弃会话 */
         if (state.tabs.indexOf(tab) < 0 || tab.tx !== 'manual' || state.cancelling ||
             String(tab.db || '') !== startDb || String(tab.dsId == null ? '' : tab.dsId) !== startDsId) {
           txAborted = true;
-          try { TAURI.invoke('tx_rollback', { sessionId: sid }).catch(function () {}); } catch (x) { /* ignore */ }
+          try { api.txRollback(sid).catch(function () {}); } catch (x) { /* ignore */ }
           return [];
         }
         tab.txSession = sid;
         txSid = sid;
         updateSbTx();
-        return TAURI.invoke('tx_query', { sessionId: sid, sql: sql });
+        return api.txQuery(sid, sql);
       });
     }
   } else if (txMode === 'ro') {
-    p = TAURI.invoke('run_readonly_query', Object.assign({ sql: sql }, connArgs));
+    p = api.runReadonlyQuery(conn, sql, defDb);
   } else {
-    p = TAURI.invoke('run_query', Object.assign({ sql: sql }, connArgs));
+    p = api.runQuery(conn, sql, defDb);
   }
   p.then(function (stmts) {
     if (state.cancelling) { realStopped(); return; }
@@ -463,7 +478,7 @@ function renderRealResults(stmts, explain) {
         results.push({
           dataset: {
             name: 'result',
-            cols: (s.columns || []).map(function (c) { return { name: c.name, type: c.ty, kind: realColKind(c.ty) }; }),
+            cols: (s.columns || []).map(function (c) { return { name: c.name, type: c.ty, kind: c.kind || 'text' }; }),
             rows: s.rows || []
           },
           label: '结果 ' + (results.length + 1),
@@ -513,4 +528,3 @@ function runRealFail(msg) {
   WB.toast('执行失败：' + first, 'danger', 4200);
   notify('err', '执行失败', first);
 }
-

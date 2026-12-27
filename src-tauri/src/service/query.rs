@@ -109,13 +109,14 @@ pub(crate) async fn run_stmt_loop(
 /// 自动提交模式：固定单连接，登记取消句柄后逐句执行；任何路径都清理状态并关闭会话
 pub(crate) async fn run_auto(
     spec: &ConnSpec,
+    binding: Option<&str>,
     sql: &str,
     state: &QueryState,
 ) -> Result<Vec<StmtResult>, AppError> {
     let driver = registry::driver(&spec.kind)?;
     let spans = split(&driver, sql)?;
     state.reset();
-    let session = crate::service::open_session(spec, None).await?;
+    let session = crate::service::open_session(spec, binding).await?;
     let result: Result<Vec<StmtResult>, AppError> = async {
         let canceller = session.canceller().await?;
         state.set_active(canceller);
@@ -130,13 +131,14 @@ pub(crate) async fn run_auto(
 /// 只读模式：驱动开启只读事务并只放行查询关键字白名单；结束一律尽力回滚并关闭会话
 pub(crate) async fn run_readonly(
     spec: &ConnSpec,
+    binding: Option<&str>,
     sql: &str,
     state: &QueryState,
 ) -> Result<Vec<StmtResult>, AppError> {
     let driver = registry::driver(&spec.kind)?;
     let spans = split(&driver, sql)?;
     state.reset();
-    let session = crate::service::open_session(spec, None).await?;
+    let session = crate::service::open_session(spec, binding).await?;
     let result: Result<Vec<StmtResult>, AppError> = async {
         session.begin_readonly().await?;
         let canceller = session.canceller().await?;
@@ -155,5 +157,56 @@ pub(crate) async fn cancel(state: &QueryState) -> Result<(), AppError> {
     match state.request_cancel() {
         Some(handle) => handle.cancel().await,
         None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reset_sets_inactive_and_clears_cancel_before_connect() {
+        let state = QueryState::new();
+        let _ = state.request_cancel();
+        state.set_active(crate::driver::test_cancel_handle());
+        assert!(state.is_cancelled());
+        assert!(state.0.lock().unwrap().active.is_some());
+
+        state.reset();
+        assert!(!state.is_cancelled());
+        assert!(state.0.lock().unwrap().active.is_none());
+    }
+
+    #[test]
+    fn set_active_does_not_clear_cancel_flag() {
+        let state = QueryState::new();
+        state.reset();
+        // 模拟建连期间到达的取消：此时还没有活动句柄，cancel 标记先置位
+        let handle = state.request_cancel();
+        assert!(handle.is_none());
+        assert!(state.is_cancelled());
+        // 建连完成后登记活动句柄：不得覆盖早到的取消标记（首句执行前会看到）
+        state.set_active(crate::driver::test_cancel_handle());
+        assert!(state.is_cancelled());
+        assert!(state.0.lock().unwrap().active.is_some());
+
+        state.clear();
+        assert!(!state.is_cancelled());
+        assert!(state.0.lock().unwrap().active.is_none());
+    }
+
+    #[test]
+    fn request_cancel_returns_active_handle_clone() {
+        let state = QueryState::new();
+        state.reset();
+        assert!(state.request_cancel().is_none());
+        state.reset();
+        state.set_active(crate::driver::test_cancel_handle());
+        assert!(!state.is_cancelled());
+        let handle = state.request_cancel();
+        assert!(handle.is_some());
+        assert!(state.is_cancelled());
+        // 句柄仍是活动的，直到本轮结束 clear
+        assert!(state.0.lock().unwrap().active.is_some());
     }
 }

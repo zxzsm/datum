@@ -36,7 +36,8 @@ function restoreSession() {
     var t = null;
     if (x.kind === 'console') {
       t = { kind: 'console', name: (typeof x.name === 'string' && x.name) ? x.name : '', sql: typeof x.sql === 'string' ? x.sql : '', dirty: false,
-        db: typeof x.db === 'string' ? x.db : '', dsId: typeof x.dsId === 'string' ? x.dsId : '', tx: 'auto', txSession: null };
+        db: typeof x.db === 'string' ? x.db : '', dsId: typeof x.dsId === 'string' ? x.dsId : '',
+        driverKind: typeof x.driver === 'string' ? x.driver : '', tx: 'auto', txSession: null };
       if (!t.name) unnamed.push(t);
       var m = /^console_(\d+)$/.exec(t.name);
       if (m) maxSeq = Math.max(maxSeq, Number(m[1]));
@@ -53,7 +54,7 @@ function restoreSession() {
       tv.loading = true; /* 占位：数据源加载完成后重新从数据库取数，不恢复任何行/未提交编辑 */
       /* _host/_port/_user 仅用于在数据源 id 变化后按连接身份找回密码（密码不落 localStorage）；hydrate 后删除 */
       t = { kind: 'table', name: (typeof x.name === 'string' && x.name) ? x.name : x.table, table: x.table, db: x.db,
-        dsId: typeof x.dsId === 'string' ? x.dsId : '', conn: null, pendingRestore: true, dirty: false, tbl: tv,
+        dsId: typeof x.dsId === 'string' ? x.dsId : '', driverKind: typeof x.driver === 'string' ? x.driver : '', conn: null, pendingRestore: true, dirty: false, tbl: tv,
         _host: typeof x.host === 'string' ? x.host : '', _port: x.port, _user: typeof x.user === 'string' ? x.user : '' };
     }
     if (!t) return;
@@ -70,7 +71,7 @@ function restoreSession() {
   return saved;
 }
 
-/* 数据源配置就绪后：表页签按 dsId（或 host/port/user）找回连接并重新加载；找不到连接的表页签移除，不伪造数据 */
+/* 数据源配置就绪后：表页签按 dsId 找回连接并重新加载；旧快照的 _host/_port/_user 只从 entry.options 回退；找不到连接的表页签移除，不伪造数据 */
 function hydrateSessionTabs() {
   if (!sessionHydrating) return;
   var changed = false;
@@ -80,11 +81,17 @@ function hydrateSessionTabs() {
     if (!t.pendingRestore) { kept.push(t); return; }
     t.pendingRestore = false;
     var en = t.dsId ? dsList.filter(function (x) { return String(x.id) === String(t.dsId); })[0] : null;
-    if (!en && t._host) en = dsList.filter(function (x) { return x.host === t._host && String(x.port) === String(t._port) && x.user === t._user; })[0] || null;
+    if (!en && t._host) {
+      en = dsList.filter(function (x) {
+        var o = (x.options && typeof x.options === 'object') ? x.options : {};
+        return o.host === t._host && String(o.port) === String(t._port) && o.user === t._user;
+      })[0] || null;
+    }
     delete t._host; delete t._port; delete t._user;
-    if (!en) { changed = true; return; }
-    t.conn = { host: en.host, port: en.port, user: en.user, password: en.password };
+    if (!en || !driverOf(entryKind(en))) { changed = true; return; }
+    t.conn = connOfEntry(en);
     t.dsId = String(en.id);
+    t.driverKind = entryKind(en);
     kept.push(t);
     loadTableData(t);
   });
@@ -93,11 +100,14 @@ function hydrateSessionTabs() {
     var ai = activeT ? state.tabs.indexOf(activeT) : -1;
     state.active = ai >= 0 ? ai : Math.max(0, Math.min(state.active, state.tabs.length - 1));
   }
-  if (dsList.length) {
-    state.tabs.forEach(function (t) {
-      if (isConsoleTab(t) && t.dsId && !dsList.some(function (x) { return String(x.id) === String(t.dsId); })) t.dsId = '';
-    });
-  }
+  state.tabs.forEach(function (t) {
+    if (isConsoleTab(t) && t.dsId && !dsList.some(function (x) { return String(x.id) === String(t.dsId); })) {
+      /* 失效 dsId：清空绑定并回退自动提交；不跨数据源兜底 */
+      t.dsId = '';
+      t.tx = 'auto';
+      t.txSession = null;
+    }
+  });
   sessionHydrating = false;
   if (changed) { loadEditor(); renderTabs(); }
   saveSessionNow();
@@ -117,12 +127,15 @@ function sessionSnapshot() {
     tabs: win.map(function (t) {
       if (t.kind === 'table') {
         var tv = t.tbl || {};
+        var co = (t.conn && t.conn.options && typeof t.conn.options === 'object') ? t.conn.options : {};
         return { kind: 'table', name: t.name, table: t.table, db: t.db, dsId: t.dsId || '',
-          host: t.conn ? t.conn.host : '', port: t.conn ? t.conn.port : 0, user: t.conn ? t.conn.user : '',
+          driver: t.driverKind || (t.conn && t.conn.kind) || '',
+          /* 旧字段仅兼容旧快照/旧前端读取：值取自连接快照 options，不参与连接匹配 */
+          host: (typeof co.host === 'string') ? co.host : '', port: (co.port === undefined || co.port === null) ? 0 : co.port, user: (typeof co.user === 'string') ? co.user : '',
           whereExpr: tv.whereExpr || '', orderExpr: tv.orderExpr || '', colFilters: tv.colFilters || {},
           sort: tv.sort ? { c: tv.sort.c, dir: tv.sort.dir } : null, limit: tv.limit, offset: tv.offset };
       }
-      return { kind: 'console', name: t.name, sql: (t.model && t.model.getValue) ? t.model.getValue() : (t.sql || ''), db: t.db || '', dsId: t.dsId || '' };
+      return { kind: 'console', name: t.name, sql: (t.model && t.model.getValue) ? t.model.getValue() : (t.sql || ''), db: t.db || '', dsId: t.dsId || '', driver: t.driverKind || '' };
     })
   };
 }
@@ -167,5 +180,5 @@ document.addEventListener('visibilitychange', function () { if (document.visibil
 var txResetGate = Promise.resolve();
 function resetStaleTx() {
   if (!TAURI) return;
-  try { txResetGate = Promise.resolve(TAURI.invoke('tx_reset_all')).catch(function () {}); } catch (e) { txResetGate = Promise.resolve(); }
+  try { txResetGate = Promise.resolve(api.txResetAll()).catch(function () {}); } catch (e) { txResetGate = Promise.resolve(); }
 }

@@ -23,6 +23,7 @@ function renderTabs() {
   });
   bcConsole.textContent = state.tabs.length ? tabText(activeTab()) : '无控制台';
   scheduleSaveSession();
+  if (typeof syncCapabilities === 'function') syncCapabilities();
 }
 
 tabList.addEventListener('click', function (e) {
@@ -73,7 +74,7 @@ function closeTab(i) {
     closing.txClosing = true;
     /* R5：回滚在途期间置忙，禁用提交/回滚/切模式入口并阻断运行、切/关页签，防止同 tab 并发竞态 */
     setTxBusy(true);
-    TAURI.invoke('tx_rollback', { sessionId: sid }).catch(function (e) {
+    api.txRollback(sid).catch(function (e) {
       WB.toast('回滚事务失败：' + shortErr(errText(e)), 'danger', 3600);
     }).finally(function () {
       closing.txClosing = false;
@@ -122,7 +123,9 @@ function createConsole(bind) {
   var prev = activeTab();
   if (isConsoleTab(prev)) prev.sql = edValue();
   state.seq += 1;
-  state.tabs.push({ name: 'console_' + state.seq, sql: '', dirty: false, db: bind.db || '', dsId: bind.dsId || '', tx: 'auto', txSession: null });
+  var drv = bind.driverKind || '';
+  if (!drv && bind.dsId) { var en = dsEntryById(bind.dsId); if (en) drv = entryKind(en); }
+  state.tabs.push({ name: 'console_' + state.seq, sql: '', dirty: false, db: bind.db || '', dsId: bind.dsId || '', driverKind: drv, tx: 'auto', txSession: null });
   state.active = state.tabs.length - 1;
   loadEditor();
   renderTabs();
@@ -138,13 +141,12 @@ function newQuery() {
 
 /* 右键节点新建控制台：绑定该节点的库/数据源 */
 function newConsoleAt(node) {
-  var db = (node.kind === 'schema' || node.kind === 'table') ? node.schema : '';
-  var dsId = node.kind === 'ds' ? String(node.id).replace(/^rds-/, '') : '';
-  if (!dsId) {
-    var en = dsList.filter(function (x) { return x.host === node.host && String(x.port) === String(node.port) && x.user === node.user; })[0];
-    dsId = en ? String(en.id) : '';
-  }
-  createConsole({ db: db, dsId: dsId });
+  var db = (node.kind === 'namespace' || node.kind === 'table') ? (node.namespace || (node.kind === 'namespace' ? node.label : '')) : '';
+  var dsId = (node.dsId !== undefined && node.dsId !== null && node.dsId !== '') ? String(node.dsId)
+    : (node.kind === 'ds' ? String(node.id).replace(/^rds-/, '') : '');
+  var en = dsId ? dsEntryById(dsId) : null;
+  var driverKind = node.driverKind || (node.conn && node.conn.kind) || (en ? entryKind(en) : '');
+  createConsole({ db: db, dsId: dsId, driverKind: driverKind });
 }
 
 function markDirty() {

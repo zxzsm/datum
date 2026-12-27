@@ -1,9 +1,9 @@
 use sqlx::mysql::MySqlPool;
 use sqlx::{Column, Executor, Row, TypeInfo};
 
-use crate::dto::{StmtCol, StmtResult};
+use crate::dto::StmtResult;
 use crate::error::AppError;
-use super::codec::cell_json;
+use super::codec::{cell_json, stmt_col};
 use super::lexer::is_query_stmt;
 
 pub(crate) async fn ping(pool: &MySqlPool) -> Result<(), AppError> {
@@ -67,20 +67,14 @@ pub(crate) async fn exec(pool: &MySqlPool, sql: &str, row_cap: usize) -> Result<
             cols = first
                 .columns()
                 .iter()
-                .map(|c| StmtCol {
-                    name: c.name().to_string(),
-                    ty: c.type_info().name().to_string(),
-                })
+                .map(|c| stmt_col(c.name(), c.type_info().name()))
                 .collect();
         } else if let Ok(desc) = pool.describe(sql).await {
             // 0 行结果拿不到首行元数据 → 走 COM_STMT_PREPARE 探测列定义（SHOW CREATE 等不可 prepare 的语句退回空列）
             cols = desc
                 .columns()
                 .iter()
-                .map(|c| StmtCol {
-                    name: c.name().to_string(),
-                    ty: c.type_info().name().to_string(),
-                })
+                .map(|c| stmt_col(c.name(), c.type_info().name()))
                 .collect();
         }
         let mut out = Vec::new();

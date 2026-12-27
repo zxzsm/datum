@@ -4,7 +4,7 @@ use crate::dto::{
 };
 use crate::error::AppError;
 use crate::service::query::ROW_CAP;
-use crate::service::with_session;
+use crate::service::{db_binding, with_session};
 
 const VALUES_MAX: u32 = 200;
 
@@ -13,7 +13,7 @@ pub(crate) async fn table_meta(
     db: &str,
     table: &str,
 ) -> Result<TableMeta, AppError> {
-    with_session(spec, Some(db), |s| async move { s.table_meta(db, table).await }).await
+    with_session(spec, db_binding(db), |s| async move { s.table_meta(db, table).await }).await
 }
 
 pub(crate) async fn table_rows(
@@ -33,7 +33,7 @@ pub(crate) async fn table_rows(
         limit: limit.clamp(1, ROW_CAP as u32),
         offset,
     };
-    with_session(spec, Some(db), |s| async move { s.table_rows(&req).await }).await
+    with_session(spec, db_binding(db), |s| async move { s.table_rows(&req).await }).await
 }
 
 pub(crate) async fn table_values(
@@ -51,7 +51,7 @@ pub(crate) async fn table_values(
         where_expr,
         limit: limit.clamp(1, VALUES_MAX),
     };
-    with_session(spec, Some(db), |s| async move { s.table_values(&req).await }).await
+    with_session(spec, db_binding(db), |s| async move { s.table_values(&req).await }).await
 }
 
 pub(crate) async fn table_apply_edits(
@@ -65,5 +65,5 @@ pub(crate) async fn table_apply_edits(
         table: table.to_string(),
         edits,
     };
-    with_session(spec, Some(db), |s| async move { s.apply_edits(&req).await }).await
+    with_session(spec, db_binding(db), |s| async move { s.apply_edits(&req).await }).await
 }

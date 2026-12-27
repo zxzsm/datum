@@ -34,6 +34,17 @@ function clearNotify() { state.notes = []; renderNotes(); WB.toast('通知已清
 
 /* ============ 事务 / 运行配置 / schema 下拉 ============ */
 function setTx(v, silent) {
+  var dk = currentDriverKind();
+  if (v === 'manual' && !can(dk, 'transaction.manual')) {
+    if (!silent) WB.toast('当前驱动（' + driverLabel(dk) + '）不支持手动事务', 'info', 2600);
+    syncChecks();
+    return false;
+  }
+  if (v === 'ro' && !can(dk, 'query.readonly')) {
+    if (!silent) WB.toast('当前驱动（' + driverLabel(dk) + '）不支持只读模式', 'info', 2600);
+    syncChecks();
+    return false;
+  }
   if (REAL_MODE) {
     /* tx_open/tx_query 在途或提交/回滚中禁止切模式：返回 false 供调用方（如 resetLayout）判断实际结果 */
     if (state.txBusy) { WB.toast('事务提交/回滚中，请稍候', 'warning', 2400); return false; }
@@ -66,24 +77,28 @@ function setSchema(v, silent) {
   sbSchema.textContent = v;
   syncChecks();
   scheduleSaveSession();
+  if (REAL_MODE) renderSchemaMenu();
   if (!silent) WB.toast('目标 schema：' + v, 'info');
 }
-/* 真实模式：schema 下拉动态填真实库（纯库名，不带表数） */
+/* 真实模式：命名空间下拉按当前页签/选中节点的 dsId 取该数据源的命名空间（不跨源按名字匹配） */
 function renderSchemaMenu() {
   var menu = $('schemaMenu');
   if (!menu || !REAL_MODE) return;
   var tab = activeTab();
-  var dsId = tab && tab.dsId ? String(tab.dsId) : (dsList[0] ? dsList[0].id : null);
-  var node = null;
-  TREE.forEach(function (n) { if (n.kind === 'ds' && String(n.id).replace(/^rds-/, '') === String(dsId)) node = n; });
-  var dbs = node && node.children ? node.children.map(function (n) { return n.schema; }) : [];
+  var dsId = (tab && tab.dsId) ? String(tab.dsId) : '';
+  if (!dsId && state.selectedId && nodeById[state.selectedId] && nodeById[state.selectedId].dsId) dsId = String(nodeById[state.selectedId].dsId);
+  if (!dsId && dsList[0]) dsId = String(dsList[0].id);
+  var node = TREE.filter(function (n) { return n.kind === 'ds' && String(n.dsId) === dsId; })[0] || null;
+  var dbs = (node && node.children ? node.children : []).filter(function (n) { return n.kind === 'namespace'; }).map(function (n) { return n.namespace || n.label; });
+  var curNs = (tab && tab.db) ? tab.db : state.schema;
   menu.innerHTML = dbs.length
     ? dbs.map(function (d) {
-      return '<button class="wb-mi wb-mi-check" data-cmd="schema:' + esc(d) + '" role="menuitemradio" aria-checked="' + (state.schema === d) + '"><span class="wb-mi-check-slot"><svg class="ic ic-md"><use href="#i-check"/></svg></span><span>' + esc(d) + '</span></button>';
+      return '<button class="wb-mi wb-mi-check" data-cmd="schema:' + esc(d) + '" data-ds-id="' + esc(dsId) + '" data-namespace="' + esc(d) + '" role="menuitemradio" aria-checked="' + (curNs === d) + '"><span class="wb-mi-check-slot"><svg class="ic ic-md"><use href="#i-check"/></svg></span><span>' + esc(d) + '</span></button>';
     }).join('')
     : '<div class="wb-grp">未连接数据源</div>';
 }
-function applySchemaBinding(v) {
+function applySchemaBinding(dsId, ns) {
+  var v = ns;
   var cur = activeTab();
   if (!isConsoleTab(cur)) return;
   if (REAL_MODE) {
@@ -97,9 +112,7 @@ function applySchemaBinding(v) {
     var t = activeTab();
     if (t) {
       t.db = v;
-      TREE.forEach(function (n) {
-        if (n.kind === 'ds' && (n.children || []).some(function (c) { return c.schema === v; })) t.dsId = String(n.id).replace(/^rds-/, '');
-      });
+      if (dsId) t.dsId = String(dsId);
       renderTabs();
       renderSchemaMenu();
     }
@@ -152,10 +165,18 @@ function focusTree() {
 
 function selectSource() {
   showTreeAndScroll();
-  state.expanded.add('ds-mysql');
-  state.selectedId = 'ds-mysql';
-  renderTree();
-  scrollSelIntoView(true);
+  if (REAL_MODE) {
+    var tab = activeTab();
+    var dsId = (tab && tab.dsId) ? String(tab.dsId) : '';
+    var node = dsId ? TREE.filter(function (n) { return n.kind === 'ds' && String(n.dsId) === dsId; })[0] : null;
+    if (!node) node = TREE.filter(function (n) { return n.kind === 'ds'; })[0] || null;
+    if (node) { state.expanded.add(node.id); state.selectedId = node.id; renderTree(); scrollSelIntoView(true); }
+  } else {
+    state.expanded.add('ds-mysql');
+    state.selectedId = 'ds-mysql';
+    renderTree();
+    scrollSelIntoView(true);
+  }
   appEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
@@ -206,7 +227,8 @@ function setDensity(d, silent) {
 function copyRef() {
   var node = nodeById[state.selectedId];
   if (!node) return;
-  var ref = node.schema ? '`' + node.schema + '`.`' + node.label + '`' : '`' + node.label + '`';
+  var ns = (node.kind === 'column') ? '' : (node.namespace || node.schema || (node.kind === 'namespace' ? node.label : '') || '');
+  var ref = ns ? '`' + ns + '`.`' + node.label + '`' : '`' + node.label + '`';
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard.writeText(ref).then(function () { WB.toast('已复制 ' + ref, 'success'); },
       function () { WB.toast('引用：' + ref, 'info', 1800); });
@@ -218,10 +240,12 @@ function copyRef() {
 function insertDDL() {
   var node = nodeById[state.selectedId];
   if (!node || node.kind !== 'table') { WB.toast('请先在左侧资源管理器中选择一张表', 'info'); return; }
+  if (!requireCap(node.driverKind || currentDriverKind(), 'table.showCreate', '查看建表 DDL')) return;
   if (!isConsoleTab(activeTab())) { WB.toast('请在控制台中插入 DDL；表数据页签可直接用 DDL 按钮查看建表语句', 'info', 2800); return; }
-  insertAtCursor('\nSHOW CREATE TABLE `' + node.schema + '`.`' + node.label + '`;');
+  var ns = node.namespace || '';
+  insertAtCursor('\nSHOW CREATE TABLE `' + ns + '`.`' + node.label + '`;');
   markDirty();
-  WB.toast('已插入 SHOW CREATE TABLE `' + node.schema + '`.`' + node.label + '`', 'success');
+  WB.toast('已插入 SHOW CREATE TABLE `' + ns + '`.`' + node.label + '`', 'success');
 }
 
 function toggleCounts() {
@@ -234,15 +258,15 @@ function toggleEmpty() {
   state.hideEmpty = !state.hideEmpty;
   renderTree();
   syncChecks();
-  WB.toast(state.hideEmpty ? '已隐藏空 schema（0/n）' : '已显示全部 schema', 'info', 1800);
+  WB.toast(state.hideEmpty ? '已隐藏空命名空间（0/n）' : '已显示全部命名空间', 'info', 1800);
 }
 
 function refreshData() {
   if (!REAL_MODE) { WB.toast('数据源已刷新 · 3 个在线 · 42 ms', 'success'); return; }
   var sel = state.selectedId ? nodeById[state.selectedId] : null;
-  if (sel && (sel.kind === 'ds' || sel.kind === 'schema' || sel.kind === 'table')) { refreshNode(sel); return; }
+  if (sel && (sel.kind === 'ds' || sel.kind === 'namespace' || sel.kind === 'table')) { refreshNode(sel); return; }
   var dsNodes = TREE.filter(function (n) { return n.kind === 'ds'; });
-  if (!dsNodes.length) { WB.toast('尚无数据源，先在左上角 ＋ 新建连接', 'info'); return; }
+  if (!dsNodes.length) { WB.toast('尚无数据源，先在左上角 ＋ → 数据源 新建连接', 'info'); return; }
   var left = dsNodes.length;
   dsNodes.forEach(function (n) { refreshNode(n, function () { if (--left === 0) WB.toast('已刷新全部数据源', 'success'); }); });
 }
@@ -250,7 +274,12 @@ function refreshData() {
 function execCommand(id, el) {
   if (id.indexOf('setTheme:') === 0) { setTheme(id.slice(9)); return; }
   if (id.indexOf('setDensity:') === 0) { setDensity(id.slice(11)); return; }
-  if (id.indexOf('schema:') === 0 && REAL_MODE) { applySchemaBinding(id.slice(7)); return; }
+  if (id.indexOf('schema:') === 0 && REAL_MODE) {
+    var dsId = (el && el.dataset) ? (el.dataset.dsId || '') : '';
+    var nsVal = (el && el.dataset && el.dataset.namespace !== undefined) ? el.dataset.namespace : id.slice(7);
+    applySchemaBinding(dsId, nsVal);
+    return;
+  }
   switch (id) {
     case 'runQuery': runQuery(); break;
     case 'explainQuery': explainQuery(); break;
@@ -287,13 +316,12 @@ function execCommand(id, el) {
     case 'tx:auto': setTx('auto'); break;
     case 'tx:manual': setTx('manual'); break;
     case 'tx:ro': setTx('ro'); break;
-    case 'schema:hs_test': setSchema('hs_test'); break;
-    case 'schema:hs_crm': setSchema('hs_crm'); break;
-    case 'schema:dd_openauthdb': setSchema('dd_openauthdb'); break;
     case 'cycleTheme': cycleTheme(); break;
     case 'about': WB.toast('Datum Design System v1.1 · New UI 工作台外壳', 'info', 2600); break;
-    case 'openDsDialog': if (WB.openDsDialog) WB.openDsDialog(el ? el.dataset.variant : 'MySQL'); break;
-    default: WB.toast('未知命令：' + id, 'warning');
+    case 'openDsDialog': if (WB.openDsDialog) WB.openDsDialog((el && el.dataset) ? (el.dataset.driver || '') : ''); break;
+    default:
+      if (id.indexOf('schema:') === 0) { setSchema(id.slice(7)); break; }
+      WB.toast('未知命令：' + id, 'warning');
   }
 }
 WB.__dispatch = execCommand;
@@ -465,10 +493,10 @@ document.addEventListener('keydown', function (e) {
 WB.palette.setItems([
   { id: 'run', cat: '查询', icon: 'i-play', label: '执行选中/当前语句 (Ctrl+Enter)', cmd: 'runQuery' },
   { id: 'savesql', cat: '查询', icon: 'i-save', label: '保存 SQL 为文件…', cmd: 'saveSql' },
-  { id: 'explain', cat: '查询', icon: 'i-run-config', label: '解释执行计划 EXPLAIN（选中/当前语句）', cmd: 'explainQuery' },
+  { id: 'explain', cat: '查询', icon: 'i-run-config', label: '解释执行计划 EXPLAIN（选中/当前语句）', cmd: 'explainQuery', cap: 'query.explain' },
   { id: 'format', cat: '查询', icon: 'i-format', label: '格式化 SQL', cmd: 'formatSQL' },
-  { id: 'commit', cat: '事务', icon: 'i-check-square', label: '提交事务 COMMIT', cmd: 'commitTx' },
-  { id: 'rollback', cat: '事务', icon: 'i-rollback', label: '回滚事务 ROLLBACK', cmd: 'rollbackTx' },
+  { id: 'commit', cat: '事务', icon: 'i-check-square', label: '提交事务 COMMIT', cmd: 'commitTx', cap: 'transaction.manual' },
+  { id: 'rollback', cat: '事务', icon: 'i-rollback', label: '回滚事务 ROLLBACK', cmd: 'rollbackTx', cap: 'transaction.manual' },
   { id: 'newtab', cat: '编辑器', icon: 'i-plus', label: '新建查询控制台', cmd: 'newQuery' },
   { id: 'view-tree', cat: '视图', icon: 'i-db', label: '切换数据库资源管理器 Alt+1', cmd: 'toggleTree' },
   { id: 'view-notify', cat: '视图', icon: 'i-bell', label: '切换通知面板 Alt+2', cmd: 'toggleNotify' },
@@ -481,4 +509,3 @@ WB.palette.setItems([
   { id: 'density-standard', cat: '密度', icon: 'i-format', label: '切换密度：标准', cmd: 'setDensity:standard' },
   { id: 'density-spacious', cat: '密度', icon: 'i-format', label: '切换密度：舒适', cmd: 'setDensity:spacious' }
 ]);
-

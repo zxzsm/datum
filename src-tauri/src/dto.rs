@@ -1,24 +1,198 @@
 use serde::{Deserialize, Serialize};
 
-/// 持久化的数据源条目（Phase 0a 与既有 datasources.json 形状完全一致）
-#[derive(Serialize, Deserialize, Clone)]
+/// 持久化的数据源条目（契约 v2：{id,name,kind,options}；旧 v1 平铺由 config 读取时迁移）
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub(crate) struct Datasource {
     pub(crate) id: String,
     pub(crate) name: String,
-    pub(crate) host: String,
-    pub(crate) port: u16,
-    pub(crate) user: String,
-    #[serde(default)]
-    pub(crate) password: String,
-    #[serde(default)]
-    pub(crate) default_db: String,
+    pub(crate) kind: String,
+    pub(crate) options: serde_json::Value,
 }
 
-/// 连接规格：驱动注册键 + 该驱动的 options（当前阶段由旧平铺参数在共享层构造）
-#[derive(Clone)]
+/// 连接类命令的统一入参信封（Tauri 平铺参数，不是嵌套对象）：kind/options 为契约 v2，旧平铺字段保留兼容
+#[derive(Deserialize, Clone, Default, Debug)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ConnArgs {
+    #[serde(default)]
+    pub(crate) kind: Option<String>,
+    #[serde(default)]
+    pub(crate) options: Option<serde_json::Value>,
+    #[serde(default)]
+    pub(crate) host: Option<String>,
+    #[serde(default)]
+    pub(crate) port: Option<u16>,
+    #[serde(default)]
+    pub(crate) user: Option<String>,
+    #[serde(default)]
+    pub(crate) password: Option<String>,
+    #[serde(default)]
+    pub(crate) default_db: Option<String>,
+}
+
+impl ConnArgs {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        kind: Option<String>,
+        options: Option<serde_json::Value>,
+        host: Option<String>,
+        port: Option<u16>,
+        user: Option<String>,
+        password: Option<String>,
+        default_db: Option<String>,
+    ) -> Self {
+        Self {
+            kind,
+            options,
+            host,
+            port,
+            user,
+            password,
+            default_db,
+        }
+    }
+}
+
+/// 连接规格：驱动注册键 + 该驱动归一化后的 options
+#[derive(Clone, Debug)]
 pub(crate) struct ConnSpec {
     pub(crate) kind: String,
     pub(crate) options: serde_json::Value,
+}
+
+/// 归一化列类型分类（只用于对齐/输入控件/导出字面量判定，不是 JSON 值类型）
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ValueKind {
+    Num,
+    Date,
+    Text,
+    Bool,
+    Binary,
+    Json,
+    Other,
+}
+
+/// 驱动描述符（list_drivers 返回；字段形状见 architecture-plan §2.2）
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DriverDescriptor {
+    pub(crate) id: String,
+    pub(crate) label: String,
+    pub(crate) badge: Badge,
+    pub(crate) default_name: String,
+    pub(crate) url_prefix: Option<String>,
+    pub(crate) namespace_label: String,
+    pub(crate) connection_fields: Vec<OptionField>,
+    pub(crate) capabilities: Capabilities,
+    pub(crate) ddl: DdlDescriptor,
+    pub(crate) editor: EditorDescriptor,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct Badge {
+    pub(crate) text: String,
+    pub(crate) color: String,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OptionField {
+    pub(crate) key: String,
+    pub(crate) label: String,
+    #[serde(rename = "type")]
+    pub(crate) field_type: String,
+    pub(crate) required: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) default: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) placeholder: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) options: Option<Vec<SelectOption>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) clear_on_copy: Option<bool>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct SelectOption {
+    pub(crate) value: String,
+    pub(crate) label: String,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Capabilities {
+    pub(crate) query: QueryCaps,
+    pub(crate) transaction: TransactionCaps,
+    pub(crate) table: TableCaps,
+    pub(crate) alter: AlterCaps,
+    pub(crate) export: ExportCaps,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct QueryCaps {
+    pub(crate) cancel: String,
+    pub(crate) readonly: String,
+    pub(crate) explain: bool,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct TransactionCaps {
+    pub(crate) manual: bool,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TableCaps {
+    pub(crate) edit: bool,
+    pub(crate) values_filter: bool,
+    pub(crate) show_create: bool,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AlterCaps {
+    pub(crate) table: bool,
+    pub(crate) create_database: bool,
+    pub(crate) create_table: bool,
+    pub(crate) add: bool,
+    pub(crate) drop: bool,
+    pub(crate) rename: bool,
+    pub(crate) change_type: bool,
+    pub(crate) change_nullable: bool,
+    pub(crate) change_default: bool,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ExportCaps {
+    pub(crate) full_table: bool,
+    pub(crate) sql_insert: bool,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct DdlDescriptor {
+    pub(crate) types: Vec<TypeSpec>,
+    #[serde(rename = "databaseFields")]
+    pub(crate) database_fields: Vec<OptionField>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TypeSpec {
+    pub(crate) name: String,
+    pub(crate) params: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) placeholder: Option<String>,
+    pub(crate) auto_increment: bool,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct EditorDescriptor {
+    pub(crate) keywords: Vec<String>,
+    pub(crate) functions: Vec<String>,
+    pub(crate) identifier_quote: String,
 }
 
 #[derive(Serialize)]
@@ -29,10 +203,11 @@ pub(crate) struct ColumnInfo {
     pub(crate) uq: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone, Debug, PartialEq)]
 pub(crate) struct StmtCol {
     pub(crate) name: String,
     pub(crate) ty: String,
+    pub(crate) kind: ValueKind,
 }
 
 #[derive(Serialize)]
@@ -49,6 +224,7 @@ pub(crate) struct StmtResult {
 pub(crate) struct TableColumnMeta {
     pub(crate) name: String,
     pub(crate) ty: String,
+    pub(crate) kind: ValueKind,
     pub(crate) nullable: bool,
     #[serde(rename = "default")]
     pub(crate) default_value: Option<String>,
@@ -248,10 +424,10 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn wire_shapes_stay_unchanged() {
+    fn wire_shapes_include_value_kind() {
         let stmt = StmtResult {
             kind: "select",
-            columns: vec![StmtCol { name: "c".into(), ty: "BIGINT".into() }],
+            columns: vec![StmtCol { name: "c".into(), ty: "BIGINT".into(), kind: ValueKind::Num }],
             rows: vec![vec![json!(1)]],
             affected: None,
             truncated: false,
@@ -260,13 +436,14 @@ mod tests {
         let v = serde_json::to_value(&stmt).unwrap();
         assert_eq!(
             v,
-            json!({"kind":"select","columns":[{"name":"c","ty":"BIGINT"}],"rows":[[1]],"affected":null,"truncated":false,"ms":3})
+            json!({"kind":"select","columns":[{"name":"c","ty":"BIGINT","kind":"num"}],"rows":[[1]],"affected":null,"truncated":false,"ms":3})
         );
 
         let meta = TableMeta {
             columns: vec![TableColumnMeta {
                 name: "id".into(),
                 ty: "int(11)".into(),
+                kind: ValueKind::Num,
                 nullable: false,
                 default_value: None,
                 extra: "DEFAULT_GENERATED".into(),
@@ -282,11 +459,11 @@ mod tests {
         let v = serde_json::to_value(&meta).unwrap();
         assert_eq!(
             v,
-            json!({"columns":[{"name":"id","ty":"int(11)","nullable":false,"default":null,"extra":"DEFAULT_GENERATED","pk":true,"auto":true,"generated":false,"binary":false}],"pk":["id"],"editable":true,"reason":""})
+            json!({"columns":[{"name":"id","ty":"int(11)","kind":"num","nullable":false,"default":null,"extra":"DEFAULT_GENERATED","pk":true,"auto":true,"generated":false,"binary":false}],"pk":["id"],"editable":true,"reason":""})
         );
 
         let rows = TableRows {
-            columns: vec![StmtCol { name: "a".into(), ty: "BIGINT".into() }],
+            columns: vec![StmtCol { name: "a".into(), ty: "BIGINT".into(), kind: ValueKind::Num }],
             rows: vec![vec![json!("9223372036854775807")]],
             total: 1,
             limit: 50,
@@ -294,7 +471,7 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_value(&rows).unwrap(),
-            json!({"columns":[{"name":"a","ty":"BIGINT"}],"rows":[["9223372036854775807"]],"total":1,"limit":50,"offset":0})
+            json!({"columns":[{"name":"a","ty":"BIGINT","kind":"num"}],"rows":[["9223372036854775807"]],"total":1,"limit":50,"offset":0})
         );
 
         let values = TableValues { values: vec![Some("a".into()), None], truncated: true };
@@ -308,13 +485,13 @@ mod tests {
 
         let open = TableExportOpen {
             session_id: "exp-1".into(),
-            columns: vec![StmtCol { name: "a".into(), ty: "INT".into() }],
+            columns: vec![StmtCol { name: "a".into(), ty: "INT".into(), kind: ValueKind::Json }],
             total: 5,
             page_size: 1000,
         };
         assert_eq!(
             serde_json::to_value(&open).unwrap(),
-            json!({"sessionId":"exp-1","columns":[{"name":"a","ty":"INT"}],"total":5,"pageSize":1000})
+            json!({"sessionId":"exp-1","columns":[{"name":"a","ty":"INT","kind":"json"}],"total":5,"pageSize":1000})
         );
 
         let batch = TableExportBatch { rows: vec![vec![json!(1)]], offset: 0, next_offset: 1, done: false };
@@ -325,18 +502,62 @@ mod tests {
     }
 
     #[test]
-    fn datasource_keeps_legacy_flat_fields() {
-        let ds: Datasource = serde_json::from_str(
-            r#"{"id":"ds-1","name":"local","host":"h","port":3306,"user":"u"}"#,
-        )
-        .unwrap();
-        assert_eq!(ds.password, "");
-        assert_eq!(ds.default_db, "");
+    fn value_kind_serializes_as_seven_lowercase_values() {
+        let vals = [
+            (ValueKind::Num, "num"),
+            (ValueKind::Date, "date"),
+            (ValueKind::Text, "text"),
+            (ValueKind::Bool, "bool"),
+            (ValueKind::Binary, "binary"),
+            (ValueKind::Json, "json"),
+            (ValueKind::Other, "other"),
+        ];
+        for (k, s) in vals {
+            assert_eq!(serde_json::to_string(&k).unwrap(), format!("\"{s}\""));
+            assert_eq!(serde_json::from_str::<ValueKind>(&format!("\"{s}\"")).unwrap(), k);
+        }
+    }
+
+    #[test]
+    fn datasource_v2_wire_shape() {
+        let ds = Datasource {
+            id: "ds-1".into(),
+            name: "local".into(),
+            kind: "mysql".into(),
+            options: json!({"host":"h","port":3306,"user":"u","password":"p","defaultDb":""}),
+        };
         let v = serde_json::to_value(&ds).unwrap();
         assert_eq!(
             v,
-            json!({"id":"ds-1","name":"local","host":"h","port":3306,"user":"u","password":"","default_db":""})
+            json!({"id":"ds-1","name":"local","kind":"mysql","options":{"host":"h","port":3306,"user":"u","password":"p","defaultDb":""}})
         );
+        assert_eq!(serde_json::from_value::<Datasource>(v).unwrap(), ds);
+    }
+
+    #[test]
+    fn conn_args_accept_v2_envelope_and_legacy_flat_payload() {
+        let flat: ConnArgs = serde_json::from_value(json!({
+            "host":"h", "port":3307, "user":"u", "password":"p", "defaultDb":"d"
+        }))
+        .unwrap();
+        assert!(flat.kind.is_none() && flat.options.is_none());
+        assert_eq!(flat.host.as_deref(), Some("h"));
+        assert_eq!(flat.port, Some(3307));
+        assert_eq!(flat.default_db.as_deref(), Some("d"));
+
+        let v2: ConnArgs = serde_json::from_value(json!({
+            "kind":"mysql",
+            "options":{"host":"h","port":3306,"user":"u","password":"p","defaultDb":"d"},
+            "defaultDb":"binding"
+        }))
+        .unwrap();
+        assert_eq!(v2.kind.as_deref(), Some("mysql"));
+        assert_eq!(v2.options.as_ref().unwrap()["host"], json!("h"));
+        assert_eq!(v2.default_db.as_deref(), Some("binding"));
+        assert!(v2.host.is_none() && v2.port.is_none() && v2.user.is_none() && v2.password.is_none());
+
+        let empty: ConnArgs = serde_json::from_value(json!({})).unwrap();
+        assert!(empty.kind.is_none() && empty.options.is_none() && empty.default_db.is_none());
     }
 
     #[test]

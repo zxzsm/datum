@@ -12,7 +12,7 @@ var ddlColsBody = document.getElementById('ddlColsBody'), ddlAddCol = document.g
 var ddlPreview = document.getElementById('ddlPreview'), ddlStatus = document.getElementById('ddlStatus'), ddlOk = document.getElementById('ddlOk'), ddlCancel = document.getElementById('ddlCancel');
 var ddl = { mode: null, ctx: null, cols: [], submitting: false, seq: 0 };
 
-/* 从树选中节点向上取 ds / schema 上下文；无选中则按 activeTab 的 dsId/db，再退回 dsList[0] */
+/* 从树选中节点向上取 dsId / namespace 上下文；无选中则按 activeTab 的 dsId/db，再无上下文才退回 dsList[0] */
 function ddlTreePath(id) {
   var res = null;
   (function walk(nodes, acc) {
@@ -27,30 +27,30 @@ function ddlTreePath(id) {
 }
 function ddlResolveCtx() {
   var path = state.selectedId ? ddlTreePath(state.selectedId) : [];
-  var dsNodeSel = null, schemaNode = null;
-  path.forEach(function (n) { if (n.kind === 'ds') dsNodeSel = n; if (n.kind === 'schema') schemaNode = n; });
+  var dsNodeSel = null, nsNode = null;
+  path.forEach(function (n) { if (n.kind === 'ds') dsNodeSel = n; if (n.kind === 'namespace') nsNode = n; });
   var tab = activeTab();
-  var entry = null;
-  if (dsNodeSel && String(dsNodeSel.id).indexOf('rds-') === 0) entry = dsList.filter(function (x) { return String(x.id) === String(dsNodeSel.id).slice(4); })[0] || null;
-  if (!entry && dsNodeSel) entry = dsList.filter(function (x) { return x.name === dsNodeSel.label; })[0] || null;
-  if (!entry && path.length) {
-    var cn = path.filter(function (n) { return n.host; })[0];
-    if (cn) entry = dsList.filter(function (x) { return x.host === cn.host && String(x.port) === String(cn.port) && x.user === cn.user; })[0] || null;
-  }
-  if (!entry && tab && tab.dsId) entry = dsList.filter(function (x) { return String(x.id) === String(tab.dsId); })[0] || null;
-  if (!entry && tab && tab.conn && tab.conn.host) entry = dsList.filter(function (x) { return x.host === tab.conn.host && String(x.port) === String(tab.conn.port) && x.user === tab.conn.user; })[0] || null;
-  if (!entry) entry = dsList[0] || null;
+  var dsId = '';
+  if (dsNodeSel) dsId = (dsNodeSel.dsId !== undefined && dsNodeSel.dsId !== null) ? String(dsNodeSel.dsId) : String(dsNodeSel.id).replace(/^rds-/, '');
+  if (!dsId && nsNode && nsNode.dsId !== undefined && nsNode.dsId !== null) dsId = String(nsNode.dsId);
+  if (!dsId && tab && tab.dsId) dsId = String(tab.dsId);
+  var entry = dsId ? dsEntryById(dsId) : null;
+  if (!entry && !dsId) entry = dsList[0] || null;
   if (!entry) return null;
-  var dsNode = TREE.filter(function (n) { return n.kind === 'ds' && (String(n.id) === 'rds-' + entry.id || n.label === entry.name); })[0] || null;
-  var schema = schemaNode ? (schemaNode.schema || schemaNode.label) : '';
-  if (!schema && tab && tab.kind === 'table' && tab.db) schema = tab.db;
-  if (!schema && tab && tab.db) schema = tab.db;
+  var finalDsId = String(entry.id);
+  var dsNode = TREE.filter(function (n) {
+    if (n.kind !== 'ds') return false;
+    var nid = (n.dsId !== undefined && n.dsId !== null) ? String(n.dsId) : String(n.id).replace(/^rds-/, '');
+    return nid === finalDsId;
+  })[0] || null;
+  var schema = nsNode ? (nsNode.namespace || nsNode.label || '') : '';
+  if (!schema && tab && tab.db && (!tab.dsId || String(tab.dsId) === finalDsId)) schema = tab.db;
   return { entry: entry, dsNode: dsNode, schema: schema || '' };
 }
 function ddlSchemaList(ctx) {
   var out = [];
   var ds = ctx.dsNode;
-  if (ds && ds.children) ds.children.forEach(function (n) { if (n.kind === 'schema') { var s = n.schema || n.label; if (s && out.indexOf(s) < 0) out.push(s); } });
+  if (ds && ds.children) ds.children.forEach(function (n) { if (n.kind === 'namespace') { var s = n.namespace || n.label; if (s && out.indexOf(s) < 0) out.push(s); } });
   if (ctx.schema && out.indexOf(ctx.schema) < 0) out.push(ctx.schema);
   return out;
 }
@@ -145,7 +145,10 @@ function renderDdlCols() {
 /* ---- 打开 / 关闭 ---- */
 function ddlOpen(mode) {
   var ctx = ddlResolveCtx();
-  if (!ctx) { WB.toast('尚无数据源，请先新建数据源（左上角 ＋ → 数据源 → MySQL）', 'warning', 3200); return; }
+  if (!ctx) { WB.toast('尚无数据源，请先新建数据源（左上角 ＋ → 数据源）', 'warning', 3200); return; }
+  var kind = entryKind(ctx.entry);
+  if (!requireCap(kind, mode === 'database' ? 'alter.createDatabase' : 'alter.createTable', mode === 'database' ? '新建数据库' : '新建表')) return;
+  var desc = driverOf(kind);
   var schemas = mode === 'table' ? ddlSchemaList(ctx) : [];
   if (mode === 'table' && !schemas.length) { WB.toast('该数据源尚未加载数据库列表，请先刷新数据源', 'warning', 3200); return; }
   ddl.mode = mode; ddl.ctx = ctx; ddl.submitting = false; ddl.seq++;
@@ -157,11 +160,11 @@ function ddlOpen(mode) {
   ddlSetBusy(false);
   if (mode === 'database') {
     ddlDbName.value = ''; ddlCharset.value = 'utf8mb4'; ddlCollate.value = '';
-    ddlDbTarget.textContent = '数据源：' + ctx.entry.name + '（' + ctx.entry.host + ':' + ctx.entry.port + '）';
+    ddlDbTarget.textContent = '数据源：' + ctx.entry.name + (desc ? '（' + desc.label + '）' : '');
   } else {
     ddlSchema.innerHTML = schemas.map(function (s) { return '<option value="' + esc(s) + '">' + esc(s) + '</option>'; }).join('');
     ddlSchema.value = schemas.indexOf(ctx.schema) >= 0 ? ctx.schema : schemas[0];
-    ddlDsName.textContent = ctx.entry.name + '（' + ctx.entry.host + ':' + ctx.entry.port + '）';
+    ddlDsName.textContent = ctx.entry.name + (desc ? '（' + desc.label + '）' : '');
     ddlDsName.title = ddlDsName.textContent;
     ddlTableName.value = '';
     ddl.cols = [ddlNewCol()];
@@ -190,10 +193,10 @@ function ddlSubmit() {
   var ctx = ddl.ctx, sql = built.sql, seq = ddl.seq;
   var schemaVal = isDb ? '' : String(ddlSchema.value || '');
   var targetName = isDb ? String(ddlDbName.value || '').trim() : String(ddlTableName.value || '').trim();
-  if (!TAURI) { ddlStatus.className = 'fm-status err'; ddlStatus.textContent = '当前为浏览器预览，DDL 需要桌面端连接 MySQL 执行'; return; }
+  if (!TAURI) { ddlStatus.className = 'fm-status err'; ddlStatus.textContent = '当前为浏览器预览，DDL 需要桌面端连接数据库执行'; return; }
   ddl.submitting = true; ddlSetBusy(true);
   ddlStatus.className = 'fm-status'; ddlStatus.textContent = isDb ? '正在创建数据库…' : '正在创建表…';
-  TAURI.invoke('run_query', { sql: sql, host: ctx.entry.host, port: ctx.entry.port, user: ctx.entry.user, password: ctx.entry.password, defaultDb: schemaVal }).then(function () {
+  api.runQuery(connOfEntry(ctx.entry), sql, schemaVal).then(function () {
     if (seq !== ddl.seq) return;
     ddl.submitting = false; ddlSetBusy(false); ddl.seq++;
     ddl.mode = null; ddl.ctx = null;
@@ -210,7 +213,7 @@ function ddlSubmit() {
 
 /* ---- 成功后刷新树：新建库刷新数据源节点；新建表刷新对应 schema 节点 ---- */
 function ddlRefreshAfterDb(ctx) {
-  var node = ctx.dsNode || TREE.filter(function (n) { return n.kind === 'ds' && String(n.id) === 'rds-' + ctx.entry.id; })[0];
+  var node = ctx.dsNode || TREE.filter(function (n) { return n.kind === 'ds' && (String(n.dsId) === String(ctx.entry.id) || String(n.id) === 'rds-' + ctx.entry.id); })[0];
   if (!node || String(node.id).indexOf('rds-') !== 0) {
     if (REAL_MODE) { bootReal(); WB.toast('正在重新加载数据源树…', 'info', 2600); }
     else WB.toast('数据库已创建，请手动刷新左侧数据库树', 'info', 2800);
@@ -220,12 +223,10 @@ function ddlRefreshAfterDb(ctx) {
   if (REAL_MODE) refreshNode(node); else renderTree();
 }
 function ddlFindSchemaNode(ctx, schema) {
-  var ds = ctx.dsNode || TREE.filter(function (n) { return n.kind === 'ds' && String(n.id) === 'rds-' + ctx.entry.id; })[0];
+  var ds = ctx.dsNode || TREE.filter(function (n) { return n.kind === 'ds' && (String(n.dsId) === String(ctx.entry.id) || String(n.id) === 'rds-' + ctx.entry.id); })[0];
   var kids = (ds && ds.children) || [];
-  for (var i = 0; i < kids.length; i++) if (kids[i].kind === 'schema' && (kids[i].schema || kids[i].label) === schema) return kids[i];
-  var found = null;
-  (function walk(nodes) { nodes.forEach(function (n) { if (found) return; if (n.kind === 'schema' && (n.schema || n.label) === schema) { found = n; return; } if (n.children) walk(n.children); }); })(TREE);
-  return found;
+  for (var i = 0; i < kids.length; i++) if (kids[i].kind === 'namespace' && (kids[i].namespace || kids[i].label) === schema) return kids[i];
+  return null;
 }
 function ddlRefreshAfterTable(ctx, schema) {
   var sc = ddlFindSchemaNode(ctx, schema);

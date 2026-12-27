@@ -31,8 +31,12 @@ impl TxState {
     }
 }
 
-pub(crate) async fn tx_open(spec: &ConnSpec, state: &TxState) -> Result<String, AppError> {
-    let session = open_session(spec, None).await?;
+pub(crate) async fn tx_open(
+    spec: &ConnSpec,
+    binding: Option<&str>,
+    state: &TxState,
+) -> Result<String, AppError> {
+    let session = open_session(spec, binding).await?;
     let driver = registry::driver(&spec.kind)?;
     let built: Result<(String, CancelHandle), AppError> = async {
         session.begin_manual().await?;
@@ -83,8 +87,15 @@ pub(crate) async fn tx_query(
     state: &TxState,
     qstate: &QueryState,
 ) -> Result<Vec<StmtResult>, AppError> {
-    // 先按方言切分（空脚本报错优先于会话查找，与原行为一致）
-    let split_driver = registry::driver(registry::DEFAULT_KIND)?;
+    // 先按方言切分（空脚本报错优先于会话查找，与原行为一致）：会话存在时用其所属驱动，
+    // 不存在时用默认驱动切分后再报会话不存在（保持旧错误优先级）
+    let split_driver = {
+        let map = state.0.lock().unwrap();
+        match map.get(session_id) {
+            Some(s) => s.driver.clone(),
+            None => registry::driver(registry::DEFAULT_KIND)?,
+        }
+    };
     let spans: Vec<StmtSpan> = split_driver.split_script(sql)?;
     if spans.is_empty() {
         return Err(AppError::invalid("没有可执行的 SQL：请输入以 ; 结尾的语句"));

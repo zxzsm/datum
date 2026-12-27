@@ -306,13 +306,13 @@ function initMonaco() {
   loadEditor();
 }
 
-/* ============ SQL 提示（schema 感知，数据来自树）============ */
-function findSchemaNode(db) {
+/* ============ SQL 提示（dsId+namespace 感知，数据来自树；不按同名库跨源匹配）============ */
+function findNamespaceNode(dsId, ns) {
   var hit = null;
   (function walk(nodes) {
     nodes.forEach(function (n) {
       if (hit) return;
-      if (n.kind === 'schema' && n.schema === db) { hit = n; return; }
+      if (n.kind === 'namespace' && (n.namespace || n.label) === ns && (!dsId || String(n.dsId || '') === String(dsId))) { hit = n; return; }
       if (n.children) walk(n.children);
     });
   })(TREE);
@@ -329,8 +329,9 @@ function registerSqlCompletion() {
       var items = [];
       function push(label, kind, detail) { items.push({ label: label, kind: kind, insertText: label, range: range, detail: detail }); }
       var tab = activeTab();
+      var dsId = tab && tab.dsId ? String(tab.dsId) : '';
       var db = tab && tab.db ? tab.db : (REAL_MODE ? null : state.schema);
-      var node = db ? findSchemaNode(db) : (!REAL_MODE ? findSchemaNode(state.schema) : null);
+      var node = db ? findNamespaceNode(dsId, db) : (!REAL_MODE ? findNamespaceNode('', state.schema) : null);
       var m = /`?([A-Za-z_][\w$]*)`?\.\s*$/.exec(line);
       if (m) {
         var tn = node ? (node.children || []).filter(function (n) { return n.kind === 'table' && n.label === m[1]; })[0] : null;

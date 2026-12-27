@@ -42,16 +42,23 @@ npm run build      # 发布构建（bundle.active=false，产物为未打包 exe
   {
     "id": "ds-local",
     "name": "本地 MySQL",
-    "host": "127.0.0.1",
-    "port": 3306,
-    "user": "root",
-    "password": "your-password",
-    "default_db": ""
+    "kind": "mysql",
+    "options": {
+      "host": "127.0.0.1",
+      "port": 3306,
+      "user": "root",
+      "password": "your-password",
+      "defaultDb": ""
+    }
   }
 ]
 ```
 
-- `id` 为唯一字符串；`default_db` 可留空。
+- 配置 v2 条目形状为 `{id,name,kind,options}`；`options` 的键与 `list_drivers` 返回的 `connectionFields[].key` 一致，`defaultDb` 可留空。
+- **旧 v1 平铺格式兼容**：读取时若条目没有 `kind`/`options`，自动迁移为 `mysql` 条目（`port` 缺省 3306，`password`/`defaultDb` 缺省空串）；读取本身不写盘，只有用户保存时才写回 v2。
+- **升级单向**：旧版构建无法读取 v2 格式，升级前请备份 `datasources.json`；如需回滚到旧构建，请同时恢复备份。
+- **未知 `kind` 条目**（如更新版本写入的其它数据库类型）读取时原样保留、不尝试连接；保存时严格校验，未知 `kind` 或非法 `options` 会报错且不写盘，需先删除未知条目。
+- `id` 为唯一字符串。
 - 应用只按配置连接 host/port，不创建或管理 SSH/chisel 等隧道；远端数据库请先确保本地端口可达。
 
 ## 快捷键
@@ -83,25 +90,25 @@ npm run build      # 发布构建（bundle.active=false，产物为未打包 exe
 src-tauri/
   src/main.rs          Tauri 应用入口：注册进程状态与全部命令，关闭 WebView2 默认右键菜单
   src/error.rs         统一错误类型 AppError（线上仍序列化为字符串）与文案包装
-  src/dto.rs           跨层与线协议 DTO（数据源、连接规格、结果集、表元数据、编辑、改表、导出、驱动请求）
-  src/config.rs        datasources.json 路径定位与读写
-  src/registry.rs      驱动注册表：按注册键返回驱动句柄
+  src/dto.rs           跨层与线协议 DTO（ConnArgs 连接信封、驱动描述符、ValueKind、数据源 v2、结果集、表元数据、编辑、改表、导出、驱动请求）
+  src/config.rs        datasources.json 路径定位、v1→v2 宽容读取迁移与保存前严格校验
+  src/registry.rs      驱动注册表：按注册键返回驱动句柄与描述符（list_drivers）
   src/commands/        薄命令层：只收参、构造连接规格并转交 service（Tauri 命令属性只在这里）
-    datasource.rs      load_datasources / save_datasources / test_connection / list_databases / list_tables / list_columns
+    datasource.rs      load_datasources / save_datasources / list_drivers / test_connection / list_databases / list_tables / list_columns
     query.rs           run_query / run_readonly_query / cancel_query
     tx.rs              tx_open / tx_query / tx_commit / tx_rollback / tx_reset_all
     table.rs           table_meta / table_rows / table_values / table_apply_edits
     alter.rs           alter_table
     export.rs          table_export_open / table_export_fetch / table_export_close
   src/service/         与数据库方言无关的编排、会话关闭保障与产品策略
-    mod.rs             连接规格构造、打开会话、关闭保障；测试连接与库/表/列元数据编排
-    query.rs           QueryState 取消标志、逐句执行循环、自动/只读查询流程与失败文案包装
+    mod.rs             ConnArgs 归一化（旧平铺兼容、binding 仅作单次覆盖）、打开会话、关闭保障；测试连接与库/表/列元数据编排
+    query.rs           QueryState（取消标志 + 活动 CancelHandle）、逐句执行循环、自动/只读查询流程与失败文案包装
     tx.rs              手动事务注册表、连接存活校验、提交/回滚/整体清理
     table.rs           表数据分页/筛选值/批量编辑的入参钳制与编排
     alter.rs           列级改表编排
     export.rs          导出会话注册表、600s 空闲回收、分批读取与关闭保障
   src/driver/
-    mod.rs             驱动/会话/取消/导出 trait（RPITIT）与枚举句柄转发
+    mod.rs             驱动/会话/取消/导出 trait（RPITIT，含 descriptor/normalize_options）与枚举句柄转发
     mysql/             当前唯一的 MySQL 驱动：连接与会话（mod/conn）、词法切分与守卫（lexer）、
                        类型解码与 BIGINT 字符串化（codec）、元数据（meta）、SQL 校验/生成纯函数（sql）、
                        查询执行（query）、表数据读写与编辑（table）、改表（alter）、全表导出（export）
@@ -113,6 +120,7 @@ ui/
   workbench.js         前端入口：初始化 IIFE、数据源对话框、Monaco 引导
   workbench/           前端业务模块（经典脚本，按下列顺序加载，无构建链）
     core.js            常量、静态演示数据、全局状态与 DOM 引用
+    driver.js          驱动描述符缓存、能力门控、连接信封与 api.* 薄封装（真实描述符来自 list_drivers）
     tree.js            对象树渲染、懒加载、真实数据源与刷新
     tabs.js            控制台标签页（新建/切换/关闭/脏标记）
     table.js           表数据页签：分页网格、单元格编辑、加行/删行/NULL、提交回滚
@@ -131,4 +139,4 @@ scripts/dev.mjs        dev:cdp 启动器
 datasources.json       本机数据源配置（已忽略，不入库）
 ```
 
-后端按职责分层为 `src-tauri/src/` 下的 `commands/`（薄命令）、`service/`（方言无关编排与关闭保障）、`driver/`（`driver/mod.rs` 定义驱动/会话/取消/导出 trait 与枚举句柄，当前仅 `driver/mysql/` 一个 MySQL 驱动实现）以及 `error.rs`、`dto.rs`、`config.rs`、`registry.rs`；`main.rs` 只负责应用入口、状态注册与命令注册。前端为无构建链的经典脚本，由 `ui/index.html` 按固定顺序加载：`app.js` → Monaco `loader.js` → `ui/workbench/` 下 13 个业务模块（core、tree、tabs、table、export、editor、table-controls、results、query、ui、session、ddl、alter）→ 入口 `ui/workbench.js`（初始化、数据源对话框、Monaco 引导）。
+后端按职责分层为 `src-tauri/src/` 下的 `commands/`（薄命令）、`service/`（方言无关编排与关闭保障）、`driver/`（`driver/mod.rs` 定义驱动/会话/取消/导出 trait 与枚举句柄，当前仅 `driver/mysql/` 一个 MySQL 驱动实现）以及 `error.rs`、`dto.rs`、`config.rs`、`registry.rs`；`main.rs` 只负责应用入口、状态注册与命令注册。前端为无构建链的经典脚本，由 `ui/index.html` 按固定顺序加载：`app.js` → Monaco `loader.js` → `ui/workbench/` 下 14 个业务模块（core、driver、tree、tabs、table、export、editor、table-controls、results、query、ui、session、ddl、alter）→ 入口 `ui/workbench.js`（初始化、数据源对话框、Monaco 引导）。

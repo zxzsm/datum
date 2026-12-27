@@ -15,35 +15,49 @@ pub(crate) struct MySqlOptions {
 }
 
 impl MySqlOptions {
+    /// 允许的 options 键（与 descriptor.connectionFields[].key 一致）
+    const KEYS: [&'static str; 5] = ["host", "port", "user", "password", "defaultDb"];
+    const DEFAULT_PORT: u16 = 3306;
+
     pub(crate) fn from_json(options: &serde_json::Value) -> Result<Self, AppError> {
         let obj = options
             .as_object()
             .ok_or_else(|| AppError::invalid("连接参数格式不正确"))?;
-        let host = obj
-            .get("host")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| AppError::invalid("连接参数缺少 host"))?
-            .to_string();
-        let port = obj
-            .get("port")
-            .and_then(|v| v.as_u64())
-            .and_then(|v| u16::try_from(v).ok())
-            .ok_or_else(|| AppError::invalid("连接参数 port 不合法"))?;
-        let user = obj
-            .get("user")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| AppError::invalid("连接参数缺少 user"))?
-            .to_string();
-        let password = obj
-            .get("password")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let default_db = obj
-            .get("defaultDb")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
+        // 错误文案只报键名/字段名，绝不回显字段值（密码）或整段 options
+        if let Some(k) = obj.keys().find(|k| !Self::KEYS.contains(&k.as_str())) {
+            return Err(AppError::invalid(format!("未知的连接参数：{}", k)));
+        }
+        let host = match obj.get("host") {
+            Some(serde_json::Value::String(s)) => s.clone(),
+            None | Some(serde_json::Value::Null) => {
+                return Err(AppError::invalid("连接参数缺少 host"))
+            }
+            Some(_) => return Err(AppError::invalid("连接参数 host 不合法")),
+        };
+        let port = match obj.get("port") {
+            None | Some(serde_json::Value::Null) => Self::DEFAULT_PORT,
+            Some(v) => v
+                .as_u64()
+                .and_then(|v| u16::try_from(v).ok())
+                .ok_or_else(|| AppError::invalid("连接参数 port 不合法"))?,
+        };
+        let user = match obj.get("user") {
+            Some(serde_json::Value::String(s)) => s.clone(),
+            None | Some(serde_json::Value::Null) => {
+                return Err(AppError::invalid("连接参数缺少 user"))
+            }
+            Some(_) => return Err(AppError::invalid("连接参数 user 不合法")),
+        };
+        let password = match obj.get("password") {
+            None | Some(serde_json::Value::Null) => String::new(),
+            Some(serde_json::Value::String(s)) => s.clone(),
+            Some(_) => return Err(AppError::invalid("连接参数 password 不合法")),
+        };
+        let default_db = match obj.get("defaultDb") {
+            None | Some(serde_json::Value::Null) => String::new(),
+            Some(serde_json::Value::String(s)) => s.clone(),
+            Some(_) => return Err(AppError::invalid("连接参数 defaultDb 不合法")),
+        };
         Ok(Self {
             host,
             port,
@@ -51,6 +65,18 @@ impl MySqlOptions {
             password,
             default_db,
         })
+    }
+
+    /// 契约 v2 normalize_options：校验必填/类型/未知键、补默认值，返回规范化 options
+    pub(crate) fn normalize(options: &serde_json::Value) -> Result<serde_json::Value, AppError> {
+        let o = Self::from_json(options)?;
+        Ok(serde_json::json!({
+            "host": o.host,
+            "port": o.port,
+            "user": o.user,
+            "password": o.password,
+            "defaultDb": o.default_db,
+        }))
     }
 }
 
@@ -79,7 +105,8 @@ pub(crate) async fn connect_pinned(
     o: &MySqlOptions,
     binding: Option<&str>,
 ) -> Result<MySqlPool, AppError> {
-    let db = binding.or(Some(o.default_db.as_str()));
+    // 有效默认库：binding 非空则取 binding，否则取 options.defaultDb；空串表示不选库
+    let db = binding.filter(|b| !b.is_empty()).or(Some(o.default_db.as_str()));
     MySqlPoolOptions::new()
         .max_connections(1)
         .min_connections(1)
@@ -196,5 +223,52 @@ mod tests {
         let o = MySqlOptions::from_json(&minimal).unwrap();
         assert_eq!(o.password, "");
         assert_eq!(o.default_db, "");
+
+        // port 缺省补 3306；password/defaultDb 缺省补空串
+        let no_port = serde_json::json!({"host":"h","user":"u"});
+        let o = MySqlOptions::from_json(&no_port).unwrap();
+        assert_eq!(o.port, 3306);
+        assert_eq!(o.password, "");
+        assert_eq!(o.default_db, "");
+
+        // 字段类型错误不泄露密码值
+        let bad_password_type = serde_json::json!({"host":"h","user":"u","password":123456});
+        let e = expect_err(&bad_password_type);
+        assert_eq!(e.user_message(), "连接参数 password 不合法");
+        let bad_default_db = serde_json::json!({"host":"h","user":"u","password":"s3cret","defaultDb":7});
+        let e = expect_err(&bad_default_db);
+        assert!(!e.user_message().contains("s3cret"));
+
+        // 未知键只报键名，不回显密码值或整段 options
+        let unknown = serde_json::json!({"host":"h","port":3306,"user":"u","password":"s3cret","oops":"s3cret"});
+        let e = expect_err(&unknown);
+        assert_eq!(e.user_message(), "未知的连接参数：oops");
+        assert!(!e.user_message().contains("s3cret"));
+    }
+
+    #[test]
+    fn normalize_fills_defaults_and_keeps_only_schema_keys() {
+        let raw = serde_json::json!({"host":"db.local","user":"app"});
+        let norm = MySqlOptions::normalize(&raw).unwrap();
+        assert_eq!(
+            norm,
+            serde_json::json!({"host":"db.local","port":3306,"user":"app","password":"","defaultDb":""})
+        );
+        let full = serde_json::json!({"host":"h","port":3307,"user":"u","password":"pw","defaultDb":"shop"});
+        assert_eq!(MySqlOptions::normalize(&full).unwrap(), full);
+        assert_eq!(MySqlOptions::from_json(&norm).unwrap().port, 3306);
+
+        for bad in [
+            serde_json::json!({"user":"u","password":"s3cret"}),
+            serde_json::json!({"host":"h","password":"s3cret"}),
+            serde_json::json!({"host":"h","user":"u","port":70000,"password":"s3cret"}),
+            serde_json::json!({"host":"h","user":"u","password":"s3cret","extra":1}),
+            serde_json::json!(["s3cret"]),
+            serde_json::json!("s3cret"),
+        ] {
+            let e = MySqlOptions::normalize(&bad).unwrap_err();
+            assert!(matches!(e, AppError::InvalidInput(_)), "{bad}");
+            assert!(!e.user_message().contains("s3cret"), "{bad} -> {}", e.user_message());
+        }
     }
 }

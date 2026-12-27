@@ -1,6 +1,6 @@
 use tauri::State;
 
-use crate::dto::StmtResult;
+use crate::dto::{ConnArgs, StmtResult};
 use crate::error::AppError;
 use crate::service;
 use crate::service::query::QueryState;
@@ -8,15 +8,19 @@ use crate::service::tx::TxState;
 
 #[tauri::command]
 pub(crate) async fn tx_open(
-    host: String,
-    port: u16,
-    user: String,
-    password: String,
-    default_db: String,
+    kind: Option<String>,
+    options: Option<serde_json::Value>,
+    host: Option<String>,
+    port: Option<u16>,
+    user: Option<String>,
+    password: Option<String>,
+    default_db: Option<String>,
     state: State<'_, TxState>,
 ) -> Result<String, AppError> {
-    let spec = service::spec(&host, port, &user, &password, &default_db);
-    service::tx::tx_open(&spec, &state).await
+    let args = ConnArgs::new(kind, options, host, port, user, password, default_db);
+    let spec = args.resolve()?;
+    // 顶层 defaultDb 作本次调用的命名空间 binding 覆盖
+    service::tx::tx_open(&spec, args.binding(), &state).await
 }
 
 #[tauri::command]

@@ -4,7 +4,7 @@ use sqlx::{Column, Executor, Row, TypeInfo};
 use crate::driver::{ExportHandle, ExportJob};
 use crate::dto::{ExportReq, StmtCol, TableExportBatch, TableExportOpen};
 use crate::error::AppError;
-use super::codec::{bigint_strings, binary_display_expr, cell_json};
+use super::codec::{bigint_strings, binary_display_expr, cell_json, stmt_col};
 use super::conn::MySqlSession;
 use super::meta::read_table_meta;
 use super::sql::{esc_id, has_top_level_semicolon, ident_ok};
@@ -136,10 +136,7 @@ pub(crate) async fn open(
         let columns = desc
             .columns()
             .iter()
-            .map(|c| StmtCol {
-                name: c.name().to_string(),
-                ty: c.type_info().name().to_string(),
-            })
+            .map(|c| stmt_col(c.name(), c.type_info().name()))
             .collect();
         Ok((
             TableExportOpen {
@@ -192,10 +189,7 @@ impl ExportJob for MySqlExportJob {
                 first
                     .columns()
                     .iter()
-                    .map(|c| StmtCol {
-                        name: c.name().to_string(),
-                        ty: c.type_info().name().to_string(),
-                    })
+                    .map(|c| stmt_col(c.name(), c.type_info().name()))
                     .collect()
             })
             .unwrap_or_default();

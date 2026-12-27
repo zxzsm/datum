@@ -10,9 +10,19 @@ var TAURI = TAPI ? TAPI.core : null;
 var REAL_MODE = !!TAURI;
 var dsList = [];
 
+function dsEntryById(id) {
+  if (id === null || id === undefined || id === '') return null;
+  for (var i = 0; i < dsList.length; i++) if (String(dsList[i].id) === String(id)) return dsList[i];
+  return null;
+}
+/* 连接快照 {kind, options}；options 复制一份，数据源编辑/删除不影响已打开对象 */
+function connOfEntry(entry) {
+  return { kind: entryKind(entry), options: (entry && entry.options && typeof entry.options === 'object') ? Object.assign({}, entry.options) : {} };
+}
+
 function nodeIcon(n) {
-  if (n.kind === 'ds') return '<span class="dbadge dbadge--' + n.ds + '">' + (n.ds === 'pg' ? 'Pg' : 'My') + '</span>';
-  if (n.kind === 'schema') return '<svg class="ic ic-sm"><use href="#i-schema"/></svg>';
+  if (n.kind === 'ds') return driverBadge(n.driverKind || (n.conn && n.conn.kind) || n.ds);
+  if (n.kind === 'namespace') return '<svg class="ic ic-sm"><use href="#i-schema"/></svg>';
   if (n.kind === 'table') return '<svg class="ic ic-sm"><use href="#i-table"/></svg>';
   if (n.kind === 'folder') return '<svg class="ic ic-sm"><use href="#i-folder"/></svg>';
   return '<svg class="ic ic-sm"><use href="#' + (n.pk ? 'i-key' : 'i-column') + '"/></svg>';
@@ -20,7 +30,7 @@ function nodeIcon(n) {
 
 function walkTree(nodes, depth, out) {
   nodes.forEach(function (n) {
-    if (state.hideEmpty && n.kind === 'schema' && /^0\//.test(n.badge || '')) return;
+    if (state.hideEmpty && n.kind === 'namespace' && /^0\//.test(n.badge || '')) return;
     out.push({ node: n, depth: depth });
     if (n.children && n.children.length && state.expanded.has(n.id)) walkTree(n.children, depth + 1, out);
   });
@@ -32,7 +42,7 @@ function renderTree() {
   state.treeVis = out.map(function (o) { return o.node; });
   treeEl.innerHTML = out.length
     ? out.map(function (o) { return rowHtml(o.node, o.depth); }).join('')
-    : (REAL_MODE ? '<div class="wb-tree-empty">尚无数据源<br>点击左上角 ＋ → 数据源 → MySQL 新建连接</div>' : '');
+    : (REAL_MODE ? '<div class="wb-tree-empty">尚无数据源<br>点击左上角 ＋ → 数据源 新建连接</div>' : '');
 }
 
 function rowHtml(n, depth) {
@@ -41,8 +51,12 @@ function rowHtml(n, depth) {
   var sel = state.selectedId === n.id;
   var cls = ['tree-row', n.kind === 'ds' ? 'is-ds' : '', expandable ? (isExpanded ? 'is-expanded' : '') : 'is-leaf', sel ? 'is-selected' : ''].filter(Boolean).join(' ');
   var inner = '<button class="tree-arrow" tabindex="-1" aria-label="展开或折叠"><svg class="ic ic-xs"><use href="#i-chev-right"/></svg></button>';
-  inner += '<span class="tree-ic' + (n.kind === 'schema' || n.kind === 'folder' ? ' blue' : '') + '">' + nodeIcon(n) + '</span>';
-  inner += '<span class="tree-label">' + esc(n.label) + '</span>';
+  inner += '<span class="tree-ic' + (n.kind === 'namespace' || n.kind === 'folder' ? ' blue' : '') + '">' + nodeIcon(n) + '</span>';
+  var titleAttr = '';
+  if (n.kind === 'ds' && !driverOf(n.driverKind || (n.conn && n.conn.kind))) {
+    titleAttr = ' title="' + esc(driversError ? '驱动列表不可用' : ('未知驱动：' + (n.driverKind || ''))) + '"';
+  }
+  inner += '<span class="tree-label"' + titleAttr + '>' + esc(n.label) + '</span>';
   if (n.kind === 'column' && (n.pk || n.uq)) inner += '<span class="tree-flag">' + (n.pk ? 'PK' : 'UQ') + '</span>';
   if (n.badge) inner += '<span class="tree-badge">' + esc(n.badge) + '</span>';
   if (n.kind === 'column') inner += '<span class="tree-type">' + esc(n.type) + '</span>';
@@ -52,26 +66,27 @@ function rowHtml(n, depth) {
 }
 
 function toggleNode(n) { if (n.children && n.children.length) { if (state.expanded.has(n.id)) state.expanded.delete(n.id); else state.expanded.add(n.id); } }
-function realTableNode(sc, t) {
-  return { id: 'tbl-' + sc.schema + '-' + t, kind: 'table', ds: 'mysql', schema: sc.schema, label: t, host: sc.host, port: sc.port, user: sc.user, password: sc.password, lazy: 'columns', children: null };
+/* 真实节点 id 含 dsId：同名库/表的两个数据源不共用 id / 展开状态 */
+function realTableNode(nsNode, t) {
+  return { id: 'tbl-' + nsNode.dsId + '-' + nsNode.namespace + '-' + t, kind: 'table', dsId: nsNode.dsId, driverKind: nsNode.driverKind, conn: nsNode.conn, namespace: nsNode.namespace, label: t, lazy: 'columns', children: null };
 }
-function realColumnNodes(schema, table, cs) {
-  return cs.map(function (c) {
-    return { id: 'col-' + schema + '-' + table + '-' + c.name, kind: 'column', label: c.name, type: c.ty, pk: !!c.pk, uq: !!c.uq, children: null };
+function realColumnNodes(tableNode, cs) {
+  return (cs || []).map(function (c) {
+    return { id: 'col-' + tableNode.dsId + '-' + tableNode.namespace + '-' + tableNode.label + '-' + c.name, kind: 'column', dsId: tableNode.dsId, driverKind: tableNode.driverKind, conn: tableNode.conn, namespace: tableNode.namespace, table: tableNode.label, label: c.name, type: c.ty, pk: !!c.pk, uq: !!c.uq, children: null };
   });
 }
 function ensureChildren(n, done) {
   if (!n.lazy) { if (done) done(); return; }
-  var kind = n.lazy;
-  function fail(e) { n.lazy = null; n.children = []; reindexTree(); WB.toast((kind === 'tables' ? '加载表' : '加载列') + '失败：' + e, 'danger', 4200); if (done) done(); }
-  if (kind === 'tables') {
-    TAURI.invoke('list_tables', { host: n.host, port: n.port, user: n.user, password: n.password, db: n.schema }).then(function (ts) {
-      n.children = ts.map(function (t) { return realTableNode(n, t); });
+  var lazy = n.lazy;
+  function fail(e) { n.lazy = null; n.children = []; reindexTree(); WB.toast((lazy === 'tables' ? '加载表' : '加载列') + '失败：' + e, 'danger', 4200); if (done) done(); }
+  if (lazy === 'tables') {
+    api.listTables(n.conn, n.namespace).then(function (ts) {
+      n.children = (ts || []).map(function (t) { return realTableNode(n, t); });
       n.lazy = null; reindexTree(); if (done) done();
     }, fail);
-  } else if (kind === 'columns') {
-    TAURI.invoke('list_columns', { host: n.host, port: n.port, user: n.user, password: n.password, db: n.schema, table: n.label }).then(function (cs) {
-      n.children = realColumnNodes(n.schema, n.label, cs);
+  } else if (lazy === 'columns') {
+    api.listColumns(n.conn, n.namespace, n.label).then(function (cs) {
+      n.children = realColumnNodes(n, cs || []);
       n.lazy = null; reindexTree(); if (done) done();
     }, fail);
   } else if (done) done();
@@ -90,8 +105,8 @@ function toggleExpand(n, after) {
   toggleNode(n);
   after();
 }
-/* 递归刷新到最下级：数据源→库→表→列；库→表→列；表→列。
-   元数据请求限并发（每项单独开连接，整库/整源一次打满会拖垮 MySQL）；单项失败不阻断其他节点 */
+/* 递归刷新到最下级：数据源→命名空间→表→列；命名空间→表→列；表→列。
+   元数据请求限并发（每项单独开连接，整库/整源一次打满会拖垮服务端）；单项失败不阻断其他节点 */
 var REFRESH_CONCURRENCY = 8, refreshActive = 0, refreshQueue = [];
 function limitRefresh(run) {
   return new Promise(function (resolve, reject) {
@@ -106,14 +121,14 @@ function limitRefresh(run) {
 function flushRefresh() {
   while (refreshActive < REFRESH_CONCURRENCY && refreshQueue.length) refreshQueue.shift()();
 }
-function listTablesOf(n) { return TAURI.invoke('list_tables', { host: n.host, port: n.port, user: n.user, password: n.password, db: n.schema }); }
-function listColumnsOf(n) { return TAURI.invoke('list_columns', { host: n.host, port: n.port, user: n.user, password: n.password, db: n.schema, table: n.label }); }
+function listTablesOf(n) { return api.listTables(n.conn, n.namespace); }
+function listColumnsOf(n) { return api.listColumns(n.conn, n.namespace, n.label); }
 async function refreshRec(n, job) {
   function step(add) { job.done += 1; job.total += (add || 0); paintRefresh(); }
   async function tableCols(tb) {
     try {
       var cs = await limitRefresh(function () { return listColumnsOf(tb); });
-      tb.children = realColumnNodes(tb.schema, tb.label, cs);
+      tb.children = realColumnNodes(tb, cs || []);
       tb.lazy = null;
     } catch (e) { job.failed += 1; }
     step(0);
@@ -121,29 +136,31 @@ async function refreshRec(n, job) {
   async function schemaTables(sc) {
     try {
       var ts = await limitRefresh(function () { return listTablesOf(sc); });
-      sc.children = ts.map(function (t) { return realTableNode(sc, t); });
+      sc.children = (ts || []).map(function (t) { return realTableNode(sc, t); });
       sc.lazy = null;
       step(sc.children.length);
       await Promise.all(sc.children.map(tableCols));
     } catch (e) { job.failed += 1; step(0); }
   }
   if (n.kind === 'ds') {
-    var en = dsList.filter(function (x) { return x.id === String(n.id).replace(/^rds-/, ''); })[0];
+    var en = dsEntryById(n.dsId);
     if (!en) throw new Error('未找到数据源配置');
-    var dbs = await limitRefresh(function () { return TAURI.invoke('list_databases', { host: en.host, port: en.port, user: en.user, password: en.password }); });
-    n.children = makeRealDsNode(en, dbs).children;
+    var kind = entryKind(en);
+    if (!driverOf(kind)) throw new Error('未知驱动：' + kind);
+    var dbs = await limitRefresh(function () { return api.listDatabases(connOfEntry(en)); });
+    n.children = makeRealDsNode(en, dbs || []).children;
     n.badge = String(n.children.length);
     step(n.children.length);
     await Promise.all(n.children.map(schemaTables));
-  } else if (n.kind === 'schema') {
+  } else if (n.kind === 'namespace') {
     var ts = await limitRefresh(function () { return listTablesOf(n); });
-    n.children = ts.map(function (t) { return realTableNode(n, t); });
+    n.children = (ts || []).map(function (t) { return realTableNode(n, t); });
     n.lazy = null;
     step(n.children.length);
     await Promise.all(n.children.map(tableCols));
   } else if (n.kind === 'table') {
     var cs = await limitRefresh(function () { return listColumnsOf(n); });
-    n.children = realColumnNodes(n.schema, n.label, cs);
+    n.children = realColumnNodes(n, cs || []);
     n.lazy = null;
     step(0);
   }
@@ -151,7 +168,16 @@ async function refreshRec(n, job) {
 async function refreshNode(n, done) {
   if (!REAL_MODE) { WB.toast('数据源已刷新 · 3 个在线 · 42 ms', 'success'); if (done) done(); return; }
   if (!consoleNode(n)) { if (done) done(); return; }
-  var job = { label: (n.kind === 'ds' ? '数据源 ' : n.kind === 'schema' ? '库 ' : '表 ') + n.label, t0: Date.now(), done: 0, total: 1, failed: 0 };
+  if (n.kind === 'ds') {
+    var kind = n.driverKind || (n.conn && n.conn.kind) || '';
+    if (!driverOf(kind)) {
+      WB.toast(driversError ? '驱动列表不可用，无法刷新' : ('未知驱动：' + kind + '，无法刷新'), 'info', 3000);
+      if (done) done();
+      return;
+    }
+  }
+  var nsWord = n.kind === 'namespace' ? ((driverOf(n.driverKind) || {}).namespaceLabel || '命名空间') : '';
+  var job = { label: (n.kind === 'ds' ? '数据源 ' : n.kind === 'namespace' ? nsWord + ' ' : '表 ') + n.label, t0: Date.now(), done: 0, total: 1, failed: 0 };
   refreshJobs.push(job); paintRefresh();
   try {
     await refreshRec(n, job);
@@ -184,60 +210,74 @@ function paintRefresh() {
   sbRefreshTime.textContent = Math.floor(sec / 60) + ':' + ('0' + (sec % 60)).slice(-2);
   if (!refreshTimer) refreshTimer = setInterval(paintRefresh, 500);
 }
+/* 后端 list_databases 已按驱动剔除系统命名空间；前端不再过滤 */
 function makeRealDsNode(entry, dbs) {
-  var sys = { information_schema: 1, mysql: 1, performance_schema: 1, sys: 1 };
-  var kids = dbs.filter(function (d) { return !sys[d]; }).map(function (d) {
-    return { id: 'rdb-' + entry.id + '-' + d, kind: 'schema', ds: 'mysql', schema: d, label: d, host: entry.host, port: entry.port, user: entry.user, password: entry.password, lazy: 'tables', children: null };
+  var kind = entryKind(entry);
+  var conn = connOfEntry(entry);
+  var kids = (dbs || []).map(function (d) {
+    return { id: 'rdb-' + entry.id + '-' + d, kind: 'namespace', dsId: String(entry.id), driverKind: kind, conn: conn, namespace: d, label: d, lazy: 'tables', children: null };
   });
-  return { id: 'rds-' + entry.id, kind: 'ds', ds: 'mysql', label: entry.name, badge: String(kids.length), children: kids };
+  return { id: 'rds-' + entry.id, kind: 'ds', dsId: String(entry.id), driverKind: kind, conn: conn, label: entry.name, badge: String(kids.length), children: kids };
 }
 function bootReal() {
-  TAURI.invoke('load_datasources').then(function (list) {
-    dsList = list || [];
+  return api.loadDatasources().then(function (list) {
+    dsList = Array.isArray(list) ? list : [];
     hydrateSessionTabs();
     TREE.length = 0; reindexTree();
     dsList.forEach(function (entry) {
-      TAURI.invoke('list_databases', { host: entry.host, port: entry.port, user: entry.user, password: entry.password }).then(function (dbs) {
-        TREE.push(makeRealDsNode(entry, dbs)); reindexTree(); renderTree(); renderSchemaMenu();
+      var kind = entryKind(entry);
+      if (!driverOf(kind)) {
+        /* 未知 kind 或驱动列表不可用：只读展示，不尝试连接、不伪造能力 */
+        TREE.push({ id: 'rds-' + entry.id, kind: 'ds', dsId: String(entry.id), driverKind: kind, conn: connOfEntry(entry), label: entry.name, children: [] });
+        reindexTree(); renderTree(); renderSchemaMenu(); syncCapabilities();
+        return;
+      }
+      api.listDatabases(connOfEntry(entry)).then(function (dbs) {
+        TREE.push(makeRealDsNode(entry, dbs || [])); reindexTree(); renderTree(); renderSchemaMenu(); syncCapabilities();
       }).catch(function (e) {
-        TREE.push({ id: 'rds-' + entry.id, kind: 'ds', ds: 'mysql', label: entry.name, badge: '离线', children: [] });
-        reindexTree(); renderTree();
+        TREE.push({ id: 'rds-' + entry.id, kind: 'ds', dsId: String(entry.id), driverKind: kind, conn: connOfEntry(entry), label: entry.name, badge: '离线', children: [] });
+        reindexTree(); renderTree(); renderSchemaMenu(); syncCapabilities();
         WB.toast('连接 ' + entry.name + ' 失败：' + e, 'danger', 4200);
       });
     });
-    renderTree();
+    renderTree(); renderSchemaMenu(); syncCapabilities();
   }).catch(function (e) { hydrateSessionTabs(); WB.toast('读取数据源配置失败：' + e, 'danger', 4200); });
 }
-function selectNode(n) { state.selectedId = n.id; }
+function selectNode(n) {
+  state.selectedId = n.id;
+  if (typeof syncCapabilities === 'function') syncCapabilities();
+}
 function scrollSelIntoView(smooth) {
   var el = treeEl.querySelector('[data-id="' + state.selectedId + '"]');
   if (el) el.scrollIntoView({ block: 'nearest', behavior: smooth ? 'smooth' : 'auto' });
 }
 
-/* 打开（或激活已存在的）表数据页签；连接按 host/port/user 在 dsList 中匹配并做独立快照存入 tab */
+/* 打开（或激活已存在的）表数据页签；按 node.dsId 取当前 entry 做独立连接快照 {kind,options} 存入 tab；去重按 dsId+namespace+table+driverKind */
 function openTableTab(node) {
   if (!node || node.kind !== 'table') return;
   /* 查询执行中或事务提交/回滚中禁止新建并切走当前页签：避免结果画错页/会话回写错位 */
   if (state.txBusy) { WB.toast('事务提交/回滚中，请稍候', 'warning', 2400); return; }
   if (state.running) { WB.toast('查询执行中，请稍候或先停止', 'warning', 2400); return; }
   blurTableInputs();
-  var en = null;
-  for (var i = 0; i < dsList.length; i++) {
-    if (dsList[i].host === node.host && String(dsList[i].port) === String(node.port) && dsList[i].user === node.user) { en = dsList[i]; break; }
+  var dsId = (node.dsId === undefined || node.dsId === null) ? '' : String(node.dsId);
+  var en = dsId ? dsEntryById(dsId) : null;
+  var kind = node.driverKind || (en ? entryKind(en) : '') || (node.conn && node.conn.kind) || '';
+  if (!driverOf(kind)) {
+    WB.toast(driversError ? '驱动列表不可用，无法打开表' : ('未知驱动' + (kind ? '：' + kind : '') + '，无法打开表'), 'danger', 3600);
+    return;
   }
-  var dsId = en ? String(en.id) : '';
-  var conn = en ? { host: en.host, port: en.port, user: en.user, password: en.password } : { host: node.host, port: node.port, user: node.user, password: node.password };
-  var schema = node.schema || '', tbl = node.label;
+  var conn = en ? connOfEntry(en) : (node.conn ? connOfEntry(node.conn) : null);
+  if (!conn) { WB.toast('未找到数据源连接', 'danger', 3000); return; }
+  var namespace = node.namespace || '', tbl = node.label;
   for (var k = 0; k < state.tabs.length; k++) {
     var t = state.tabs[k];
-    var tc = t.conn || {};
-    if (t.kind === 'table' && t.table === tbl && t.db === schema && String(t.dsId || '') === dsId &&
-        tc.host === conn.host && String(tc.port) === String(conn.port) && tc.user === conn.user) {
+    if (t.kind === 'table' && t.table === tbl && t.db === namespace && String(t.dsId || '') === dsId &&
+        (t.driverKind || (t.conn && t.conn.kind) || '') === kind) {
       if (k !== state.active) switchTab(k); else loadEditor();
       return;
     }
   }
-  var tab = { kind: 'table', name: tbl, table: tbl, db: schema, dsId: dsId, conn: conn, dirty: false, tbl: newTableState() };
+  var tab = { kind: 'table', name: tbl, table: tbl, db: namespace, dsId: dsId, driverKind: kind, conn: conn, dirty: false, tbl: newTableState() };
   state.tabs.push(tab);
   state.active = state.tabs.length - 1;
   loadEditor();
@@ -264,11 +304,11 @@ treeEl.addEventListener('click', function (e) {
     }
     return;
   }
-  if (node.kind === 'ds' || node.kind === 'schema' || node.kind === 'folder' || node.lazy) toggleExpand(node, renderTree);
+  if (node.kind === 'ds' || node.kind === 'namespace' || node.kind === 'folder' || node.lazy) toggleExpand(node, renderTree);
   renderTree();
 });
 
-/* 右键菜单：按选中节点刷新（数据源→库列表 / 库→表 / 表→列） */
+/* 右键菜单：按选中节点刷新（数据源→命名空间列表 / 命名空间→表 / 表→列） */
 var ctxEl = document.createElement('div');
 ctxEl.className = 'wb-ctx';
   ctxEl.innerHTML =
@@ -276,7 +316,7 @@ ctxEl.className = 'wb-ctx';
   '<button class="wb-mi" data-cmd="newConsole" type="button"><svg class="ic ic-xs"><use href="#i-console"/></svg><span>新建控制台</span></button>';
 document.getElementById('wbApp').appendChild(ctxEl);
 function hideCtx() { ctxEl.classList.remove('is-open'); }
-function consoleNode(n) { return n && (n.kind === 'ds' || n.kind === 'schema' || n.kind === 'table'); }
+function consoleNode(n) { return n && (n.kind === 'ds' || n.kind === 'namespace' || n.kind === 'table'); }
 treeEl.addEventListener('contextmenu', function (e) {
   var row = e.target.closest('.tree-row');
   if (!row) return;
@@ -298,7 +338,7 @@ ctxEl.addEventListener('click', function (e) {
   if (!mi) return;
   if (mi.dataset.cmd === 'newConsole') {
     if (consoleNode(node)) newConsoleAt(node);
-    else WB.toast('请选中数据源、库或表', 'info');
+    else WB.toast('请选中数据源、命名空间或表', 'info');
     return;
   }
   if (consoleNode(node)) refreshNode(node);

@@ -33,6 +33,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::datasource::list_drivers,
             commands::datasource::load_datasources,
             commands::datasource::save_datasources,
             commands::datasource::test_connection,

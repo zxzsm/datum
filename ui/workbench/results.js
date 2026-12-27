@@ -296,13 +296,16 @@ function syncTxUI() {
 /* 提交/回滚进行中：禁用相关按钮（工具栏/运行菜单/ tx 菜单），并阻断其它入口 */
 function setTxBusy(busy) {
   state.txBusy = !!busy;
-  document.querySelectorAll('[data-cmd="commitTx"],[data-cmd="rollbackTx"],[data-cmd="tx:auto"],[data-cmd="tx:manual"],[data-cmd="tx:ro"]').forEach(function (el) { el.disabled = !!busy; });
+  var kind = currentDriverKind();
+  document.querySelectorAll('[data-cmd="commitTx"],[data-cmd="rollbackTx"],[data-cmd="tx:auto"],[data-cmd="tx:manual"],[data-cmd="tx:ro"]').forEach(function (el) {
+    el.disabled = !!busy || !!(el.dataset.cap && !can(kind, el.dataset.cap));
+  });
 }
 /* 提交/回滚 reject 可能是后端返回错误（会话已移除），也可能是 IPC 传输层失败（会话可能仍存活）；
    tx_rollback 幂等，best-effort 再调一次兜底后再清 txSession，避免泄漏。 */
 function bestEffortTxRollback(sid, done) {
   var p = null;
-  try { p = TAURI.invoke('tx_rollback', { sessionId: sid }); } catch (x) { p = null; }
+  try { p = api.txRollback(sid); } catch (x) { p = null; }
   if (p && typeof p.then === 'function') p.then(done, done); else done();
 }
 function setTxStatus(s) {
@@ -317,6 +320,7 @@ function setTxStatus(s) {
 function commitTx() {
   var tab = activeTab();
   if (!isConsoleTab(tab)) { WB.toast('表数据修改请在表页签工具条中提交或回滚', 'info', 2400); return; }
+  if (!requireCap(currentDriverKind(), 'transaction.manual', '手动事务')) return;
   if (REAL_MODE) {
     if (state.txBusy) return;
     if (state.running) { WB.toast('语句正在执行，请先停止或等待完成再提交', 'warning', 2400); return; }
@@ -324,7 +328,7 @@ function commitTx() {
     var sid = tab.txSession;
     setTxBusy(true);
     setBand('warning', '正在提交…', ['COMMIT'], true);
-    TAURI.invoke('tx_commit', { sessionId: sid }).then(function () {
+    api.txCommit(sid).then(function () {
       if (tab.txSession === sid) tab.txSession = null;
       setTxBusy(false);
       updateSbTx();
@@ -365,6 +369,7 @@ function commitTx() {
 function rollbackTx() {
   var tab = activeTab();
   if (!isConsoleTab(tab)) { WB.toast('表数据修改请在表页签工具条中提交或回滚', 'info', 2400); return; }
+  if (!requireCap(currentDriverKind(), 'transaction.manual', '手动事务')) return;
   if (REAL_MODE) {
     if (state.txBusy) return;
     if (state.running) { WB.toast('语句正在执行，请先停止或等待完成再回滚', 'warning', 2400); return; }
@@ -372,7 +377,7 @@ function rollbackTx() {
     var sid = tab.txSession;
     setTxBusy(true);
     setBand('warning', '正在回滚…', ['ROLLBACK'], true);
-    TAURI.invoke('tx_rollback', { sessionId: sid }).then(function () {
+    api.txRollback(sid).then(function () {
       if (tab.txSession === sid) tab.txSession = null;
       setTxBusy(false);
       updateSbTx();
@@ -413,4 +418,3 @@ function rollbackTx() {
     WB.toast('没有可回滚的事务', 'info');
   }
 }
-
