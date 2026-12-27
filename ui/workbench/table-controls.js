@@ -12,7 +12,9 @@ function onTableHeaderSort(tab, c) {
   } else {
     tv.sort = { c: c, dir: 'asc' };
   }
-  tv.orderExpr = tv.sort ? (escId(col.name) + ' ' + tv.sort.dir.toUpperCase()) : '';
+  /* sort 与手写 orderExpr 互斥：表头排序接管后清空 ORDER BY 输入，结构化 sort 交后端生成 ORDER BY */
+  tv.orderExpr = '';
+  if (tvEls.order) tvEls.order.value = '';
   tv.offset = 0; tv.sel = null;
   loadTableData(tab);
 }
@@ -31,22 +33,7 @@ function applyTableFilter(tab, kind) {
   tv.offset = 0; tv.sel = null;
   loadTableData(tab);
 }
-/* ---- 列头按值筛选：SQL 片段拼装（有效 WHERE = 手动 WHERE AND 各列筛选） ---- */
-function sqlStr(v) {
-  /* MySQL 默认规则：反斜杠、单引号转义；控制字符一并转义，避免原样进入 SQL 文本 */
-  return "'" + String(v).replace(/\\/g, '\\\\').replace(/\0/g, '\\0').replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\x1a/g, '\\Z').replace(/'/g, "''") + "'";
-}
-function colFilterCond(name, sel) {
-  if (!sel || !sel.length) return '';
-  var vals = [], hasNull = false;
-  sel.forEach(function (v) { if (v === null || v === undefined) hasNull = true; else vals.push(String(v)); });
-  var parts = [];
-  /* 非 NULL 值与 table_values 同口径：CAST(col AS CHAR) COLLATE utf8mb4_bin 比较，避免 JSON 列不匹配与 ci 排序规则把 'Gold'/'gold' 混为一谈；NULL 分支仍用原列 IS NULL */
-  if (vals.length) parts.push('CAST(' + escId(name) + ' AS CHAR) COLLATE utf8mb4_bin IN (' + vals.map(sqlStr).join(', ') + ')');
-  if (hasNull) parts.push(escId(name) + ' IS NULL');
-  if (!parts.length) return '';
-  return parts.length === 1 ? '(' + parts[0] + ')' : '(' + parts.map(function (p) { return '(' + p + ')'; }).join(' OR ') + ')';
-}
+/* ---- 列头按值筛选/表头排序：只维护本地状态，结构化 colFilters/sort 参数交后端生成 SQL ---- */
 /* 列筛选表为 null 原型（列名可为 __proto__/constructor/toString），一律用自有属性读取 */
 function colFilterOf(tv, name) {
   return (tv && tv.colFilters && Object.prototype.hasOwnProperty.call(tv.colFilters, name)) ? tv.colFilters[name] : null;
@@ -59,19 +46,23 @@ function pruneColFilters(tv, cols) {
     if (!Object.prototype.hasOwnProperty.call(names, name)) delete tv.colFilters[name];
   });
 }
-/* excludeCol：取该列可选值时不把本列已应用的筛选算进去；不传则返回完整有效 WHERE */
-function tableWhereExpr(tv, excludeCol) {
-  var manual = tv.whereExpr || '';
-  var colParts = [];
-  var cf = tv.colFilters;
+/* 返回后端结构化筛选/排序数据：{whereExpr, colFilters?, sort?}。
+   excludeCol：取该列可选值时不把本列已应用的筛选算进去，且不带 sort（table_values 不需要排序）。 */
+function tableFilterArgs(tv, excludeCol) {
+  var out = { whereExpr: String((tv && tv.whereExpr) || '').trim() };
+  var arr = [];
+  var cf = tv && tv.colFilters;
   if (cf) Object.keys(cf).forEach(function (name) {
     if (name === excludeCol) return;
-    var cond = colFilterCond(name, cf[name]);
-    if (cond) colParts.push(cond);
+    var sel = cf[name];
+    if (!sel || !sel.length) return;
+    arr.push({ column: name, values: sel.map(function (v) { return (v === null || v === undefined) ? null : String(v); }) });
   });
-  if (!colParts.length) return manual;
-  /* 手动片段末尾可能是 -- / # 行注释：在右括号与 AND 前换行，避免吞掉后续条件/括号（table_rows 与 table_values 共用） */
-  return (manual.trim() ? '(' + manual + '\n) AND ' : '') + colParts.join(' AND ');
+  if (arr.length) out.colFilters = arr;
+  if (!excludeCol && tv && tv.sort && tv.columns && tv.columns[tv.sort.c]) {
+    out.sort = { column: tv.columns[tv.sort.c].name, dir: tv.sort.dir === 'desc' ? 'desc' : 'asc' };
+  }
+  return out;
 }
 function hasColFilter(tv, name) { var sel = colFilterOf(tv, name); return !!(sel && sel.length); }
 function setColFilter(tv, name, sel) {
@@ -175,7 +166,7 @@ function loadColFilterValues(tab, st) {
   var base;
   try { base = tableReqBase(tab); } catch (e) { st.loading = false; st.error = '加载可选值失败：' + errText(e); renderColFilterList(); return; }
   var seq = st.seq;
-  api.tableValues(Object.assign({}, base, { column: st.colName, whereExpr: tableWhereExpr(tab.tbl, st.colName), limit: 200 })).then(function (res) {
+  api.tableValues(Object.assign({}, base, tableFilterArgs(tab.tbl, st.colName), { column: st.colName, limit: 200 })).then(function (res) {
     if (fpState !== st || st.seq !== seq) return;
     var vals = (res && res.values) || [];
     st.values = vals.map(function (v) { return (v === null || v === undefined) ? null : String(v); });

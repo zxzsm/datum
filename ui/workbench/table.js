@@ -1,8 +1,6 @@
 "use strict";
 
 /* ============ 表数据页签（DataGrip 风格可编辑表格） ============ */
-var BT = String.fromCharCode(96);
-function escId(name) { return BT + String(name).split(BT).join(BT + BT) + BT; }
 var tvEls = {
   view: $('tableView'), grid: $('tbGridWrap'), where: $('tbWhere'), order: $('tbOrder'), chips: $('tbChips'),
   notice: $('tbNotice'), pending: $('tbPending'), total: $('tbTotal'), range: $('tbRange'),
@@ -158,7 +156,8 @@ function loadTableData(tab) {
     meta = meta || {};
     /* 列可能已被 DROP/RENAME：先按最新 meta.columns 清理失效列筛选，再用清理后的有效 WHERE 请求行，避免 Unknown column 卡死加载 */
     if (meta.columns && meta.columns.length) pruneColFilters(tv, meta.columns);
-    var rowArgs = Object.assign({}, base, { whereExpr: tableWhereExpr(tv), orderExpr: tv.orderExpr || '', limit: tv.limit, offset: tv.offset });
+    if (tv.sort && !(meta.columns && meta.columns[tv.sort.c])) tv.sort = null;
+    var rowArgs = Object.assign({}, base, tableFilterArgs(tv), { orderExpr: tv.orderExpr || '', limit: tv.limit, offset: tv.offset });
     return api.tableRows(rowArgs).then(function (rr) { return { meta: meta, rr: rr || {} }; });
   }).then(function (res) {
     if (!res || tv.reqSeq !== seq) return;
@@ -598,14 +597,22 @@ function commitTableEdits(tab) {
 function openTableDDL(tab) {
   var tv = tab.tbl;
   if (tv.saving) return;
-  if (!requireCap(tableDriverKind(tab), 'table.showCreate', '查看建表 DDL')) return;
+  var kind = tableDriverKind(tab);
+  if (!requireCap(kind, 'table.showCreate', '查看建表 DDL')) return;
   tv.editing = null;
-  var q = BT + BT;
-  var sql = 'SHOW CREATE TABLE ' + BT + String(tab.db).split(BT).join(q) + BT + '.' + BT + String(tab.table).split(BT).join(q) + BT + ';';
-  /* 新建控制台并填入 SQL，再走现有 runQuery 真实执行路径 */
-  if (!createConsole({ db: tab.db, dsId: tab.dsId || '', driverKind: tab.driverKind || tableDriverKind(tab) })) return;
-  edSetValue(sql);
-  if (!ed) { var ct = activeTab(); if (ct) ct.sql = sql; }
-  if (REAL_MODE && ed) runQuery();
-  else WB.toast('已在新的控制台填入 DDL（浏览器预览不执行）', 'info', 2600);
+  if (!REAL_MODE) { WB.toast('浏览器预览不生成真实建表 DDL（需桌面端连接）', 'info', 2800); return; }
+  var en = tableConn(tab);
+  if (!en) { WB.toast('未找到数据源连接', 'danger', 3200); return; }
+  api.getTableDDL(en, tab.db, tab.table).then(function (res) {
+    var ddl = res && typeof res.sql === 'string' ? res.sql : '';
+    if (!ddl.trim()) { WB.toast('后端未返回建表 DDL', 'warning', 3200); return; }
+    /* get_table_ddl 只出不进：新建控制台仅填入返回的 DDL 文本供查看/复制，绝不自动执行 */
+    if (!createConsole({ db: tab.db, dsId: tab.dsId || '', driverKind: kind })) return;
+    edSetValue(ddl);
+    var ct = activeTab();
+    if (ct) ct.sql = ddl;
+    WB.toast('已在新控制台展示 DDL（仅查看/复制，不自动执行）', 'success', 3200);
+  }, function (e) {
+    WB.toast('获取建表 DDL 失败：' + shortErr(errText(e)), 'danger', 4200);
+  });
 }

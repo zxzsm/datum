@@ -7,35 +7,77 @@ function anyModalOpen() {
   var ds = document.getElementById('dsMask'), dm = document.getElementById('ddlMask'), am = document.getElementById('alterMask');
   return !!((ds && ds.classList.contains('is-open')) || (dm && dm.classList.contains('is-open')) || (am && am.classList.contains('is-open')) || (typeof ddl !== 'undefined' && ddl && ddl.submitting));
 }
-function runQuery() {
+async function runQuery() {
   if (anyModalOpen()) return;
   if (!requireConsoleTab()) return;
   if (state.running) return;
   if (!activeTab()) { WB.toast('没有控制台，先新建查询控制台', 'info'); return; }
-  var target = getRunSql();
-  if (!target) { if (!getRunSql._toasted) WB.toast('当前没有可执行的 SQL 语句', 'info', 2400); return; }
+  var target = await resolveRunTarget();
+  if (!target) { if (!resolveRunTarget._toasted) WB.toast('当前没有可执行的 SQL 语句', 'info', 2400); return; }
   execConsoleSql(target, false);
 }
-/* Explain 工具栏/菜单/命令面板：对选中/光标语句生成 EXPLAIN（不改写整段编辑器全文）。
-   R2：一次只允许一条可执行语句；多语句选区（如 SELECT + UPDATE）直接拒绝、绝不 invoke。 */
-function explainQuery() {
+/* Explain：真实模式调后端 explain_query（单条语句；独立只读短会话，不触碰手动事务）；不再改写 SQL 加 EXPLAIN 前缀。
+   预览模式仅用旧 JS 模拟切分（preview only）。一次只允许一条可执行语句，多语句直接拒绝。 */
+async function explainQuery() {
   if (anyModalOpen()) return;
   if (!requireConsoleTab()) return;
   if (state.running) return;
   if (!activeTab()) { WB.toast('没有控制台，先新建查询控制台', 'info'); return; }
   if (!requireCap(currentDriverKind(), 'query.explain', '执行计划（EXPLAIN）')) return;
-  var target = getRunSql();
-  if (!target) { if (!getRunSql._toasted) WB.toast('当前没有可执行的 SQL 语句', 'info', 2400); return; }
-  var stmts = splitSqlStatements(target);
+  var target = await resolveRunTarget();
+  if (!target) { if (!resolveRunTarget._toasted) WB.toast('当前没有可执行的 SQL 语句', 'info', 2400); return; }
+  if (!REAL_MODE) {
+    /* preview only：浏览器预览的模拟计划 */
+    var pstmts = splitSqlStatements(target);
+    if (pstmts.length > 1) { WB.toast('解释执行计划一次只能执行一条语句', 'info', 2800); return; }
+    if (!pstmts.length) { WB.toast('当前没有可执行的 SQL 语句', 'info', 2400); return; }
+    execConsoleSql(target, true);
+    return;
+  }
+  if (state.txBusy) { WB.toast('事务操作进行中，请稍候', 'info', 2200); return; }
+  var tab = activeTab();
+  var en = activeConn();
+  if (!en) {
+    setBand('warning', '未连接', ['尚无数据源'], true);
+    setCheck('warn', '请先创建数据源');
+    WB.toast('请先新建数据源：左上角 ＋ → 数据源', 'danger', 4200);
+    return;
+  }
+  var conn = connOfEntry(en), dk = conn.kind;
+  var defDb = (tab && tab.db) ? tab.db : '';
+  var stmts;
+  try { stmts = await api.splitSql(dk, target); } catch (e) {
+    WB.toast('解析 SQL 失败：' + shortErr(errText(e)), 'danger', 4200);
+    return;
+  }
+  if (!stmts || !stmts.length) { WB.toast('当前没有可执行的 SQL 语句', 'info', 2400); return; }
   if (stmts.length > 1) { WB.toast('解释执行计划一次只能执行一条语句', 'info', 2800); return; }
-  if (!stmts.length) { WB.toast('当前没有可执行的 SQL 语句', 'info', 2400); return; }
-  var info = firstSqlKeyword(stmts[0].text);
-  var one = (info.ok && info.kw === 'EXPLAIN') ? stmts[0].text : 'EXPLAIN\n' + stmts[0].text;
-  execConsoleSql(one, true);
+  recordQueryHistory(target);
+  state.running = true;
+  state.cancelling = false;
+  state.runConn = conn;
+  btnRun.classList.add('is-running');
+  btnRun.disabled = true;
+  btnStop.disabled = !can(dk, 'query.cancel');
+  setBand('warning', '正在生成执行计划…', ['等待结果'], true);
+  paneOut.innerHTML = '';
+  api.explainQuery(conn, stmts[0].text, defDb).then(function (res) {
+    if (state.cancelling) { realStopped(); return; }
+    if (activeTab() !== tab) return;
+    renderRealResults(res && typeof res === 'object' ? [res] : [], true);
+  }).catch(function (e) {
+    var msg = String(e);
+    if (state.cancelling) { realStopped(); return; }
+    if (activeTab() !== tab) { notify('err', '执行计划生成失败', tabText(tab) + ' · ' + msg.split('\n')[0]); return; }
+    runRealFail(msg);
+  }).finally(function () {
+    state.cancelling = false; state.runConn = null; stopRunUI(); updateSbTx();
+  });
 }
 /* runQuery 与 explainQuery 共用：按真实/模拟模式分流；R6 历史只在真正执行前记录（校验通过后）。 */
 function execConsoleSql(sql, explain) {
-  if (REAL_MODE) { runReal(sql, explain === true); return; }
+  if (REAL_MODE) { runReal(sql); return; }
+  /* preview only：以下为浏览器预览模拟执行 */
   var simStmts = splitSqlStatements(sql);
   if (!simStmts.length) { WB.toast('当前没有可执行的 SQL 语句', 'info', 2400); return; }
   /* 模拟只读拒绝是前端校验：整批不执行也不记历史 */
@@ -50,7 +92,7 @@ function execConsoleSql(sql, explain) {
   btnStop.disabled = !can(currentDriverKind(), 'query.cancel');
   setBand('warning', '正在执行…', ['等待结果'], true);
   paneOut.innerHTML = '';
-  runTimer = setTimeout(function () { finishRun(sql); }, 220);
+  runTimer = setTimeout(function () { finishRun(sql, explain === true); }, 220);
 }
 
 function stopRunUI() {
@@ -61,6 +103,7 @@ function stopRunUI() {
   btnStop.disabled = true;
 }
 
+/* preview only：浏览器预览模拟查询的表名提取 */
 function extractTable(code) {
   var m = code.match(/FROM\s+`?(\w+)`?\s*\.\s*`?(\w+)`?/i);
   if (m) return m[2].toLowerCase();
@@ -68,6 +111,7 @@ function extractTable(code) {
   return m ? m[1].toLowerCase() : null;
 }
 
+/* preview only：以下模拟常量/执行器仅用于浏览器预览；真实模式走 Tauri 后端命令 */
 /* R1：模拟模式也逐条执行——每条 SELECT 生成 dataset 进入 results（多结果页签），DML 累加 affected；不把整段多条 SQL 当作一条误报 */
 var SIM_RO_WRITE_KW = ['INSERT', 'UPDATE', 'DELETE', 'DROP', 'TRUNCATE', 'ALTER', 'CREATE', 'REPLACE'];
 var SIM_DML_KW = { INSERT: 1, UPDATE: 1, DELETE: 1, REPLACE: 1 };
@@ -82,7 +126,18 @@ function cloneSimDataset(ds) {
     rows: (ds.rows || []).map(function (r) { return r.slice(); })
   };
 }
-/* 单条语句模拟：返回 { ok, kind, outs, band, check, toast, notify, dataset?, rows?, ms?, slow?, affected? } */
+/* preview only：模拟计划结果（真实模式由 explain_query 生成） */
+function simExplain(now, tab) {
+  return {
+    ok: true, kind: 'explain', ms: 1.8,
+    outs: [['[' + now + '] EXPLAIN · 1.8 ms · 未执行数据修改', 'msg-ok']],
+    band: ['success', '计划已生成', ['扫描 1,284,920 行（预估）', '1.8 ms', '无写入']],
+    check: ['ok', '未检测到语法问题'],
+    toast: ['执行计划已生成', 'success'],
+    notify: ['info', '执行计划已生成', '模拟执行计划 · 1.8 ms · 无写入 · ' + tab]
+  };
+}
+/* preview only：单条语句模拟：返回 { ok, kind, outs, band, check, toast, notify, dataset?, rows?, ms?, slow?, affected? } */
 function simStatement(text, now, tab) {
   var info = firstSqlKeyword(String(text || ''));
   var kw = info.ok ? info.kw : '';
@@ -111,14 +166,7 @@ function simStatement(text, now, tab) {
     };
   }
   if (kw === 'EXPLAIN' || /^explain\b/i.test(lower)) {
-    return {
-      ok: true, kind: 'explain', ms: 1.8,
-      outs: [['[' + now + '] EXPLAIN FORMAT=TREE 完成 · 1.8 ms · 未执行数据修改', 'msg-ok']],
-      band: ['success', '计划已生成', ['扫描 1,284,920 行（预估）', '1.8 ms', '无写入']],
-      check: ['ok', '未检测到语法问题'],
-      toast: ['执行计划已生成', 'success'],
-      notify: ['info', '执行计划已生成', 'EXPLAIN FORMAT=TREE · 1.8 ms · 无写入 · ' + tab]
-    };
+    return simExplain(now, tab);
   }
   if (lower.indexOf('show table status') >= 0 || lower.indexOf('information_schema') >= 0) {
     return {
@@ -183,7 +231,8 @@ function simStatement(text, now, tab) {
     notify: ['ok', tab + ' 已执行', 'hs_test.' + tbl + ' · 6 行（预览）· 24 ms']
   };
 }
-function finishRun(sql) {
+/* preview only：浏览器预览的模拟执行收尾 */
+function finishRun(sql, forceExplain) {
   var now = timeStr();
   var compressed = sql.replace(/\s+/g, ' ').trim();
   var echo = '[' + now + '] ' + tabText(activeTab()) + ' ▸ ' + (compressed.length > 88 ? compressed.slice(0, 88) + '…' : compressed);
@@ -197,14 +246,14 @@ function finishRun(sql) {
     stopRunUI();
     return;
   }
-  /* R8：只有整批仅 1 条可执行语句且首词为 EXPLAIN 才走计划分支；多语句批次逐条模拟，不让某条 EXPLAIN 吞掉其他结果/DML 汇总 */
-  var onlyExplain = stmts.length === 1 && isExplainSql(sql);
+  /* R8：Explain 按钮（forceExplain）或整批仅 1 条手写 EXPLAIN 才走计划分支（均为 preview only 模拟） */
+  var onlyExplain = forceExplain === true || (stmts.length === 1 && isExplainSql(sql));
   var results = [], totalMs = 0, totalRows = 0, affected = 0, hasDml = false, hasSlow = false;
   var notes = [];
   var single = stmts.length === 1 ? null : undefined;
   var fail = null;
   for (var i = 0; i < stmts.length; i++) {
-    var r = simStatement(stmts[i].text, now, tab);
+    var r = forceExplain ? simExplain(now, tab) : simStatement(stmts[i].text, now, tab);
     if (!r.ok) { fail = r; break; }
     for (var oi = 0; oi < r.outs.length; oi++) outLine(r.outs[oi][0], r.outs[oi][1]);
     if (r.notify) notes.push(r.notify);
@@ -301,13 +350,6 @@ function stopQuery() {
 }
 
 /* ============ 真实执行（Tauri run_query，REAL_MODE 专用） ============ */
-/* Phase 1 将删除的旧类型启发式：真实结果/表列现已改用后端 col.kind（缺省 text） */
-function realColKind(ty) {
-  var t = String(ty || '').toUpperCase();
-  if (/DATE|TIME/.test(t)) return 'date';
-  if (/INT|DECIMAL|FLOAT|DOUBLE|REAL|NUMERIC|BOOL|BIT|SERIAL|YEAR/.test(t)) return 'num';
-  return 'text';
-}
 
 function selDbInfo() {
   /* 树选中节点向上找：最近 namespace 层 = 命名空间，最近 ds 层 = 数据源 id */
@@ -358,13 +400,11 @@ function isTxSessionGone(msg) {
   return s.indexOf('事务会话不存在或已关闭') >= 0 || s.indexOf('事务会话已失效') >= 0;
 }
 
-function runReal(sql, explainOpt) {
+function runReal(sql) {
   var tab = activeTab();
   if (!isConsoleTab(tab)) return;
   /* 空 SQL 在 state.running / tx_open 之前拦下，避免手动模式先开会话留下空事务 */
-  if (sql === null || sql === undefined || !trimSQL(sql)) { WB.toast('没有可执行的 SQL', 'warning', 2400); return; }
-  var realStmts = splitSqlStatements(sql);
-  if (!realStmts.length) { WB.toast('没有可执行的 SQL', 'warning', 2400); return; }
+  if (sql === null || sql === undefined || !String(sql).trim()) { WB.toast('没有可执行的 SQL', 'warning', 2400); return; }
   if (state.txBusy) { WB.toast('事务操作进行中，请稍候', 'info', 2200); return; }
   var en = activeConn();
   if (!en) {
@@ -383,8 +423,6 @@ function runReal(sql, explainOpt) {
     WB.toast('当前驱动（' + driverLabel(connKind) + '）不支持只读模式', 'info', 2800);
     return;
   }
-  /* R3/R8：显式 explain 标志（Explain 按钮单条）或普通 Run 仅整批单条 EXPLAIN 才走计划；多语句批次按普通结果/汇总 */
-  var explain = explainOpt === true || (realStmts.length === 1 && isExplainSql(sql));
   /* R6：所有前置校验（空/无可执行/txBusy/无数据源）通过，确实要 invoke 之前才记历史 */
   recordQueryHistory(sql);
   state.running = true;
@@ -427,7 +465,7 @@ function runReal(sql, explainOpt) {
     if (state.cancelling) { realStopped(); return; }
     if (txAborted) { if (activeTab() === tab) clearResults(); updateSbTx(); return; } /* tx_open 返回后会话已回滚丢弃：不渲染“已执行”假成功，清旧结果 */
     if (activeTab() !== tab) { updateSbTx(); return; } /* 发起 tab 已不是当前页：不把结果画到别的页签 */
-    renderRealResults(stmts || [], explain);
+    renderRealResults(stmts || [], false);
   }).catch(function (e) {
     var msg = String(e);
     /* R4：仅 tx_query 报会话不存在/已失效时清该 tab 的会话；普通 SQL 错误保留会话 */
@@ -451,7 +489,7 @@ function realStopped() {
   notify('warn', '执行已停止', tabText(activeTab()) + ' · 用户中断');
 }
 
-/* 真实 EXPLAIN 结果（MySQL 经典 12 列 / JSON 单列）→ 执行计划面板里的只读表 */
+/* 真实 EXPLAIN 结果 → 执行计划面板里的通用只读表 */
 function renderRealPlan(res) {
   var cols = res.columns || [], rows = res.rows || [];
   var h = '<table class="result-table"><thead><tr>';

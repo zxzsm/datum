@@ -72,7 +72,6 @@ document.addEventListener('click', function (e) {
   var clr = e.target.closest ? e.target.closest('[data-hist-clear]') : null;
   if (clr) { closeAllPops(); saveQueryHistory([]); WB.toast('查询历史已清空', 'info', 1800); }
 });
-/* SQL INSERT 数值字面量：仅数值类型且值能完整匹配十进制/科学计数法时裸输出，否则返回 null 走字符串转义 */
 /* ============ 编辑器（Monaco vendor）============ */
 var ed = null, monacoReady = false, emptyModel = null;
 
@@ -80,7 +79,7 @@ function edValue() { return ed ? ed.getValue() : ''; }
 function edSetValue(v) { if (ed) ed.setValue(v); }
 function edFocus() { if (ed) ed.focus(); }
 
-/* ============ SQL 切分 / 光标语句定位（与后端 split_stmts 同规则：引号/反引号/注释内的 ; 不切） ============ */
+/* ============ preview only：浏览器预览的旧 JS 切分/首词/EXPLAIN 判定（真实执行一律调用后端 split_sql） ============ */
 /* R10/R11：与后端 is_sql_ws / trim_sql / is_dash_comment 对齐——空白含 BOM(\uFEFF)、NEL(\u0085) 与全部 Unicode 空白(含 \x0B) */
 function isSqlWs(c) { return c === '\uFEFF' || /\s/.test(c) || c === '\u0085'; }
 function trimSQL(s) {
@@ -158,42 +157,45 @@ function isExplainSql(sql) {
   var info = firstSqlKeyword(String(sql == null ? '' : sql));
   return info.ok && info.kw === 'EXPLAIN';
 }
-/* 光标定位（R9）：片段内（含前导注释/换行）取该条；offset===end+1（分号后紧邻位置）仅当：
-   (a) 下一字符是换行 \n/\r 或 EOF（分号后仍在同一行），或 (b) 下一可执行语句 start > offset（中间纯注释/空片段被跳过）时归前一句；
-   否则（下一字符是后句代码/注释起点，如 SELECT 1;SELECT 2; 的 offset9）让后句命中。最后 fallback 取 start>=offset 的下一句，否则最后一句。 */
+/* 光标/选区定位（Phase 1 新规则）：stmts 为后端 split_sql 的 trim 后半开区间 [start,end)。
+   落在语句区间内命中该句；区间之间/分号后空白归下一句；无下一句归最后一句；空列表返回 null。 */
 function locateSqlStatement(stmts, offset, sql) {
   if (!stmts.length) return null;
-  var src = sql == null ? '' : String(sql), i, j, st, nextStart, nextCh;
-  for (i = 0; i < stmts.length; i++) {
-    st = stmts[i];
-    if (offset >= st.start && offset <= st.end) return st;
-    if (offset === st.end + 1) {
-      nextCh = src.charAt(st.end + 1);
-      nextStart = null;
-      for (j = 0; j < stmts.length; j++) {
-        /* R13：>= —— 恰好从 offset 开始的紧邻后句也算“后句命中”，不能被更后面的语句抢先判成前句（三语句及以上时原 > 会误归前句） */
-        if (stmts[j].start >= offset && (nextStart == null || stmts[j].start < nextStart)) nextStart = stmts[j].start;
-      }
-      if (nextCh === '' || nextCh === '\n' || nextCh === '\r' || (nextStart != null && nextStart > offset)) return st;
-    }
-  }
+  var i;
+  for (i = 0; i < stmts.length; i++) if (offset >= stmts[i].start && offset < stmts[i].end) return stmts[i];
   for (i = 0; i < stmts.length; i++) if (stmts[i].start >= offset) return stmts[i];
   return stmts[stmts.length - 1];
 }
-/* 执行目标：存在选区（rawSel.length>0）→ 只执行选中原文；全空白/纯注释/空壳选区返回 null 并提示，绝不回退光标。
-   无选区（rawSel===''）才按光标定位语句；无可执行语句返回 null。 */
-function getRunSql() {
-  getRunSql._toasted = false;
+/* 执行目标（async）：存在选区（rawSel.length>0）→ 只执行选中原文 trim 后的文本，先经后端 split_sql 验证可执行；
+   全空白/纯注释/空壳选区返回 null 并提示，绝不回退光标。无选区（rawSel===''）按新规则用光标定位语句。
+   真实模式调用后端 split_sql(kind, text)；!REAL_MODE 才走上方 preview only 的旧 JS 切分。 */
+async function resolveRunTarget() {
+  resolveRunTarget._toasted = false;
   var text, offset = null, pos = null;
+  var tab = activeTab();
+  var en = (typeof activeConn === 'function') ? activeConn() : null;
+  var kind = en ? entryKind(en) : ((tab && tab.driverKind) || currentDriverKind());
   if (ed) {
     var selObj = ed.getSelection ? ed.getSelection() : null;
     var rawSel = ed.getSelectedValue ? (ed.getSelectedValue() || '') : '';
     var model = ed.getModel ? ed.getModel() : null;
     if (!rawSel && selObj && model && model.getValueInRange) rawSel = model.getValueInRange(selObj) || '';
     if (rawSel.length > 0) {
-      var sel = trimSQL(rawSel);
-      if (sel && splitSqlStatements(sel).length) return sel;
-      getRunSql._toasted = true;
+      var sel = String(rawSel).trim();
+      if (sel) {
+        if (!REAL_MODE) { if (splitSqlStatements(sel).length) return sel; }
+        else {
+          try {
+            var selStmts = await api.splitSql(kind, sel);
+            if (selStmts && selStmts.length) return sel;
+          } catch (e) {
+            resolveRunTarget._toasted = true;
+            WB.toast('解析 SQL 失败：' + shortErr(errText(e)), 'danger', 3600);
+            return null;
+          }
+        }
+      }
+      resolveRunTarget._toasted = true;
       WB.toast('当前没有可执行的 SQL 语句', 'info', 2400);
       return null;
     }
@@ -202,13 +204,25 @@ function getRunSql() {
     if (!pos && selObj && selObj.positionLineNumber) pos = { lineNumber: selObj.positionLineNumber, column: selObj.positionColumn };
     if (model && pos && model.getOffsetAt) offset = model.getOffsetAt(pos);
   } else {
-    var tab = activeTab();
     text = isConsoleTab(tab) ? String(tab.sql || '') : '';
   }
-  var stmts = splitSqlStatements(text);
-  if (!stmts.length) return null;
-  var stmt = locateSqlStatement(stmts, offset == null ? String(text).length : offset, text);
-  return stmt ? stmt.text : null;
+  if (!REAL_MODE) {
+    /* preview only：旧 JS 切分仅用于浏览器预览 */
+    var stmts = splitSqlStatements(text);
+    if (!stmts.length) return null;
+    var stmt = locateSqlStatement(stmts, offset == null ? String(text).length : offset, text);
+    return stmt ? stmt.text : null;
+  }
+  try {
+    var list = await api.splitSql(kind, text == null ? '' : String(text));
+    if (!list || !list.length) return null;
+    var hit = locateSqlStatement(list, offset == null ? String(text).length : offset, text);
+    return hit ? hit.text : null;
+  } catch (e) {
+    resolveRunTarget._toasted = true;
+    WB.toast('解析 SQL 失败：' + shortErr(errText(e)), 'danger', 3600);
+    return null;
+  }
 }
 
 function loadEditor() {
@@ -320,8 +334,13 @@ function findNamespaceNode(dsId, ns) {
 }
 function registerSqlCompletion() {
   var K = monaco.languages.CompletionItemKind;
+  var triggers = ['.'];
+  DRIVER_LIST.forEach(function (d) {
+    var q0 = (d && d.editor && typeof d.editor.identifierQuote === 'string') ? d.editor.identifierQuote : '';
+    if (q0 && triggers.indexOf(q0) < 0) triggers.push(q0);
+  });
   monaco.languages.registerCompletionItemProvider('sql', {
-    triggerCharacters: ['.', '`'],
+    triggerCharacters: triggers,
     provideCompletionItems: function (model, pos) {
       var line = model.getValueInRange({ startLineNumber: pos.lineNumber, startColumn: 1, endLineNumber: pos.lineNumber, endColumn: pos.column });
       var word = model.getWordUntilPosition(pos);
@@ -332,7 +351,16 @@ function registerSqlCompletion() {
       var dsId = tab && tab.dsId ? String(tab.dsId) : '';
       var db = tab && tab.db ? tab.db : (REAL_MODE ? null : state.schema);
       var node = db ? findNamespaceNode(dsId, db) : (!REAL_MODE ? findNamespaceNode('', state.schema) : null);
-      var m = /`?([A-Za-z_][\w$]*)`?\.\s*$/.exec(line);
+      var kind = (tab && (tab.driverKind || (tab.conn && tab.conn.kind))) || currentDriverKind();
+      var desc = driverOf(kind) || {};
+      var edOpts = desc.editor || {};
+      var q = (typeof edOpts.identifierQuote === 'string') ? edOpts.identifierQuote : '';
+      var re;
+      if (q) {
+        var qe = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        re = new RegExp(qe + '?([A-Za-z_][\\w$]*)' + qe + '?\\.\\s*$');
+      } else re = /([A-Za-z_][\w$]*)\.\s*$/;
+      var m = re.exec(line);
       if (m) {
         var tn = node ? (node.children || []).filter(function (n) { return n.kind === 'table' && n.label === m[1]; })[0] : null;
         if (tn) ensureChildren(tn, function () {});
@@ -340,8 +368,10 @@ function registerSqlCompletion() {
       } else {
         if (node) ensureChildren(node, function () {});
         if (node && node.children) node.children.forEach(function (n) { if (n.kind === 'table') push(n.label, K.Class, '表'); });
-        KEYWORD_LIST.forEach(function (k) { push(k, K.Keyword, '关键字'); });
-        FUNC_WORDS.forEach(function (f) { push(f, K.Function, '函数'); });
+        var kws = Array.isArray(edOpts.keywords) ? edOpts.keywords : [];
+        var funs = Array.isArray(edOpts.functions) ? edOpts.functions : [];
+        kws.forEach(function (k) { push(k, K.Keyword, '关键字'); });
+        funs.forEach(function (f) { push(f, K.Function, '函数'); });
       }
       return { suggestions: items };
     }
@@ -349,8 +379,14 @@ function registerSqlCompletion() {
 }
 
 var BREAK_CLAUSES = ['LEFT OUTER JOIN', 'RIGHT OUTER JOIN', 'UNION ALL', 'LEFT JOIN', 'RIGHT JOIN', 'INNER JOIN', 'GROUP BY', 'ORDER BY', 'UNION', 'FROM', 'WHERE', 'HAVING', 'LIMIT', 'OFFSET', 'JOIN', 'VALUES'];
-function breakClauses(l) {
-  var parts = l.split(/('(?:[^']|'')*')/);
+/* 本地格式化启发式：只保护字符串/descriptor 引用符包裹的标识符，不是方言安全变换，也不用于执行路径 */
+function sqlQuoteSplitRe(q) {
+  var e = String(q || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (e) return new RegExp("('(?:[^']|'')*'|" + e + "(?:(?!" + e + ")[\\s\\S]|" + e + e + ")*" + e + ")", 'g');
+  return /('(?:[^']|'')*')/g;
+}
+function breakClauses(l, q) {
+  var parts = l.split(sqlQuoteSplitRe(q));
   for (var pi = 0; pi < parts.length; pi++) {
     if (pi % 2 === 1) continue;
     var seg = parts[pi];
@@ -365,15 +401,24 @@ function breakClauses(l) {
 
 function formatSQL() {
   if (!requireConsoleTab()) return;
-  var kwReSrc = KEYWORD_LIST.map(function (k) { return k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }).join('|');
-  var upperRe = new RegExp('\\b(' + kwReSrc + ')\\b', 'gi');
+  var desc = driverOf(currentDriverKind()) || {};
+  var edOpts = desc.editor || {};
+  var kws = Array.isArray(edOpts.keywords) ? edOpts.keywords : [];
+  var q = (typeof edOpts.identifierQuote === 'string') ? edOpts.identifierQuote : '';
+  var kwReSrc = kws.map(function (k) { return String(k).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }).join('|');
+  var upperRe = kwReSrc ? new RegExp('\\b(' + kwReSrc + ')\\b', 'gi') : null;
+  var quoteRe = sqlQuoteSplitRe(q);
   var outLines = [];
   edValue().split('\n').forEach(function (line) {
     if (line.trimStart().indexOf('--') === 0) { outLines.push(line); return; }
     var l = line.replace(/\s+/g, ' ').trim();
     if (!l) { outLines.push(''); return; }
-    l = l.replace(upperRe, function (w) { return w.toUpperCase(); });
-    if (l.length > 60) l = breakClauses(l);
+    if (upperRe) {
+      var parts = l.split(quoteRe);
+      for (var pi = 0; pi < parts.length; pi++) if (pi % 2 === 0) parts[pi] = parts[pi].replace(upperRe, function (w) { return w.toUpperCase(); });
+      l = parts.join('');
+    }
+    if (l.length > 60) l = breakClauses(l, q);
     outLines.push(l);
   });
   var text = outLines.join('\n');

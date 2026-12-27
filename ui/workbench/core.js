@@ -2,10 +2,7 @@
 /* workbench.js — Datum 工作台原型主逻辑（自写实现，数据全部静态/占位生成） */
 
 /* ============ 常量与静态数据 ============ */
-var KEYWORD_LIST = ('SELECT FROM WHERE AND OR NOT NULL IS IN EXISTS BETWEEN LIKE ILIKE GROUP BY ORDER LIMIT OFFSET AS JOIN LEFT RIGHT INNER OUTER FULL ON USING UNION ALL DISTINCT INSERT INTO VALUES UPDATE SET DELETE CREATE TABLE ALTER DROP INDEX VIEW SCHEMA PRIMARY KEY FOREIGN REFERENCES DEFAULT CONSTRAINT EXPLAIN ANALYZE BUFFERS VERBOSE INTERVAL CASE WHEN THEN ELSE END ASC DESC HAVING WITH RECURSIVE RETURNING TRUNCATE CASCADE IF BEGIN COMMIT ROLLBACK').split(' ');
-var KEYWORDS = new Set(KEYWORD_LIST);
-var TYPE_WORDS = new Set(('INT INTEGER BIGINT SMALLINT TEXT VARCHAR CHAR NUMERIC DECIMAL BOOLEAN DATE TIMESTAMP TIMESTAMPTZ JSON JSONB UUID SERIAL REAL DOUBLE BYTEA').split(' '));
-var FUNC_WORDS = new Set(('COUNT SUM AVG MIN MAX COALESCE DATE_TRUNC NOW LOWER UPPER LENGTH ROUND CAST PG_SIZE_PRETTY PG_TOTAL_RELATION_SIZE PG_RELATION_SIZE SUBSTRING CONCAT').split(' '));
+/* 关键字/函数词表已迁至 driver.js 的预览 descriptor（真实模式由后端 list_drivers 提供） */
 
 var TABLES = ['crm_calendar', 'crm_ddi', 'crm_ddi_by_window', 'crm_ddi_sync', 'crm_dict_type', 'crm_drugstore_affiliation', 'crm_drugstore_affiliation_by_window', 'crm_drugstore_affiliation_sync', 'crm_estimate_sale', 'crm_f1_f2', 'crm_f1_f2_sync', 'crm_fill_config', 'crm_hospital_property', 'crm_index', 'crm_index_by_window', 'crm_job_agent_ym', 'crm_job_by_window', 'crm_job_hospital_by_window', 'crm_job_hospital_ym', 'crm_job_hospital_ym_sync', 'crm_job_ym', 'crm_job_ym_f1_f2_period'];
 

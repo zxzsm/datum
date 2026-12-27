@@ -1,12 +1,15 @@
 use std::collections::HashSet;
 
-use crate::dto::{AlterOp, AlterReq, AlterResult};
+use crate::dto::{
+    AlterOp, AlterReq, AlterResult, CreateColumn, CreateDatabaseSpec, CreateTableSpec,
+};
 use crate::error::AppError;
 use super::conn::MySqlSession;
 use super::meta::read_col_defs;
 use super::sql::{
-    binary_default_unsafe, encode_default, esc_id, ident_ok, norm_type, rebuild_col_def,
-    rebuild_generated_def, type_base, validate_type, ColDef,
+    assemble_type, binary_default_unsafe, encode_default, esc_id, ident_ok, is_word, norm_type,
+    orig_params_editable, orig_with_params, rebuild_col_def, rebuild_generated_def, type_base,
+    validate_type, ColDef,
 };
 
 /* ============ 表结构修改（alter_table：列级 ALTER，dry-run / 执行） ============ */
@@ -55,7 +58,8 @@ fn build_alter_sql(
                 let ty_in =
                     o.ty.as_deref()
                         .ok_or_else(|| format!("{}：新增列 {} 缺少列类型", label, esc_id(name)))?;
-                let ty = validate_type(ty_in).map_err(|e| format!("{}：{}", label, e))?;
+                let ty = assemble_type(ty_in, o.params.as_deref())
+                    .map_err(|e| format!("{}：{}", label, e))?;
                 let nullable = o
                     .nullable
                     .ok_or_else(|| format!("{}：新增列 {} 缺少 nullable", label, esc_id(name)))?;
@@ -132,23 +136,46 @@ fn build_alter_sql(
                     }
                     final_names[pos] = new_name.to_string();
                 }
+                // ty 省略/空 = 保留原类型的基名与修饰符；此时可单独给 params 修改长度参数
                 let ty_in = o
                     .ty
                     .as_deref()
                     .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| format!("{}：修改列 {} 缺少列类型", label, esc_id(&cur.name)))?;
+                    .filter(|s| !s.is_empty());
+                let params_in = o
+                    .params
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
                 let nullable = o.nullable.ok_or_else(|| {
                     format!("{}：修改列 {} 缺少 nullable", label, esc_id(&cur.name))
                 })?;
                 let up = cur.extra.to_ascii_uppercase();
                 let generated = up.contains("VIRTUAL GENERATED") || up.contains("STORED GENERATED");
                 let auto_inc = up.contains("AUTO_INCREMENT");
-                let type_same = norm_type(ty_in) == norm_type(&cur.column_type);
+                let candidate = match (ty_in, params_in) {
+                    (Some(ty), Some(p)) => assemble_type(ty, Some(p))
+                        .map_err(|e| format!("{}：{}", label, e))?,
+                    (Some(ty), None) => ty.to_string(),
+                    (None, Some(p)) => {
+                        if !orig_params_editable(&cur.column_type) {
+                            return Err(format!(
+                                "{}：列 {} 的原类型 {} 不支持修改长度/参数",
+                                label,
+                                esc_id(&cur.name),
+                                cur.column_type
+                            ));
+                        }
+                        orig_with_params(&cur.column_type, p)
+                            .map_err(|e| format!("{}：{}", label, e))?
+                    }
+                    (None, None) => cur.column_type.clone(),
+                };
+                let type_same = norm_type(&candidate) == norm_type(&cur.column_type);
                 let new_ty = if type_same {
                     cur.column_type.clone()
                 } else {
-                    validate_type(ty_in).map_err(|e| format!("{}：{}", label, e))?
+                    validate_type(&candidate).map_err(|e| format!("{}：{}", label, e))?
                 };
                 let name_changed = new_name != cur.name;
                 let nullable_changed = nullable != cur.nullable;
@@ -322,6 +349,193 @@ pub(crate) async fn alter(session: &MySqlSession, req: &AlterReq) -> Result<Alte
     })
 }
 
+/* ============ 新建数据库 / 新建表（结构化 spec；dry-run 与执行返回同一条 SQL） ============ */
+
+/// 校验并生成 CREATE DATABASE 语句（纯函数）：`CREATE DATABASE `name` [CHARACTER SET cs] [COLLATE coll]`
+fn build_create_database_sql(spec: &CreateDatabaseSpec) -> Result<String, String> {
+    let name = spec.name.trim();
+    if !ident_ok(name) {
+        return Err("非法标识符：数据库名不能为空、不能含控制字符、长度不超过 64".into());
+    }
+    let cs = spec.charset.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let coll = spec.collation.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    if let Some(cs) = cs {
+        if !is_word(cs) {
+            return Err(format!("字符集不合法：{}（只能包含字母、数字和下划线）", cs));
+        }
+    }
+    if let Some(c) = coll {
+        if !is_word(c) {
+            return Err(format!("排序规则不合法：{}（只能包含字母、数字和下划线）", c));
+        }
+    }
+    let mut sql = format!("CREATE DATABASE {}", esc_id(name));
+    if let Some(cs) = cs {
+        sql.push_str(&format!(" CHARACTER SET {}", cs));
+    }
+    if let Some(c) = coll {
+        sql.push_str(&format!(" COLLATE {}", c));
+    }
+    Ok(sql)
+}
+
+/// 校验并生成 CREATE TABLE 语句（纯函数：全部校验通过才返回 SQL；不执行任何 SQL）
+fn build_create_table_sql(spec: &CreateTableSpec, no_backslash: bool) -> Result<String, String> {
+    let ns = spec.ns.trim();
+    let table = spec.table.trim();
+    if !ident_ok(ns) || !ident_ok(table) {
+        return Err("非法标识符：库名/表名不能为空、不能含控制字符、长度不超过 64".into());
+    }
+    if spec.columns.is_empty() {
+        return Err("至少需要定义 1 列".into());
+    }
+    // 第一遍：列名校验（大小写不敏感查重）+ 结构化类型组装/白名单校验
+    let mut parsed: Vec<(String, String)> = Vec::with_capacity(spec.columns.len());
+    let mut seen: HashSet<String> = HashSet::new();
+    for (i, c) in spec.columns.iter().enumerate() {
+        let label = format!("第 {} 列", i + 1);
+        let name = c.name.trim();
+        if !ident_ok(name) {
+            return Err(format!(
+                "{}：非法列名 {:?}（不能为空、不能含控制字符、长度不超过 64）",
+                label, c.name
+            ));
+        }
+        if !seen.insert(name.to_ascii_lowercase()) {
+            return Err(format!("列名重复：{}", name));
+        }
+        let ty = assemble_type(&c.ty, c.params.as_deref())
+            .map_err(|e| format!("{}：{}", label, e))?;
+        parsed.push((name.to_string(), ty));
+    }
+    // 主键列必须存在于列定义，不重不漏；保留列定义中的原始大小写
+    let mut pk_cols: Vec<String> = Vec::new();
+    let mut pk_seen: HashSet<String> = HashSet::new();
+    for raw in spec.primary_key.as_deref().unwrap_or(&[]) {
+        let n = raw.trim();
+        if n.is_empty() {
+            return Err("主键列名不能为空".into());
+        }
+        if !pk_seen.insert(n.to_ascii_lowercase()) {
+            return Err(format!("主键列重复：{}", n));
+        }
+        let actual = parsed
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(n))
+            .map(|(name, _)| name.clone())
+            .ok_or_else(|| format!("主键列 {} 不存在", n))?;
+        pk_cols.push(actual);
+    }
+    // 第二遍：可空/默认值/自增校验并生成列定义与主键
+    let mut defs: Vec<String> = Vec::with_capacity(parsed.len() + 1);
+    let mut auto_count = 0usize;
+    for (i, (name, ty)) in parsed.iter().enumerate() {
+        let c: &CreateColumn = &spec.columns[i];
+        let label = format!("第 {} 列", i + 1);
+        let is_pk = pk_cols.iter().any(|p| p.eq_ignore_ascii_case(name));
+        if c.auto_increment {
+            if !is_pk {
+                return Err(format!("{}：自增列必须同时设为主键", label));
+            }
+            if !matches!(
+                type_base(ty).as_str(),
+                "tinyint" | "smallint" | "mediumint" | "int" | "integer" | "bigint"
+            ) {
+                return Err(format!("{}：仅整数类型可设自增", label));
+            }
+            if c.default_value.is_some() {
+                return Err(format!("{}：自增列不能设置默认值", label));
+            }
+            auto_count += 1;
+        }
+        let mut def = format!("{} {}", esc_id(name), ty);
+        let not_null = c.not_null || is_pk || c.auto_increment;
+        def.push_str(if not_null { " NOT NULL" } else { " NULL" });
+        if let Some(v) = c.default_value.as_deref() {
+            let lit = encode_default(ty, v, no_backslash)
+                .map_err(|e| format!("{}：{}", label, e))?;
+            def.push_str(" DEFAULT ");
+            def.push_str(&lit);
+        }
+        if c.auto_increment {
+            def.push_str(" AUTO_INCREMENT");
+        }
+        defs.push(format!("  {}", def));
+    }
+    if auto_count > 1 {
+        return Err("自增列只能有一个".into());
+    }
+    if !pk_cols.is_empty() {
+        defs.push(format!(
+            "  PRIMARY KEY ({})",
+            pk_cols.iter().map(|n| esc_id(n)).collect::<Vec<_>>().join(", ")
+        ));
+    }
+    Ok(format!(
+        "CREATE TABLE {}.{} (\n{}\n) ENGINE=InnoDB",
+        esc_id(ns),
+        esc_id(table),
+        defs.join(",\n")
+    ))
+}
+
+pub(crate) async fn create_database(
+    session: &MySqlSession,
+    spec: &CreateDatabaseSpec,
+    dry_run: bool,
+) -> Result<AlterResult, AppError> {
+    // 纯校验先于建连；dry-run 不执行任何 DDL
+    let sql = build_create_database_sql(spec).map_err(AppError::invalid)?;
+    if dry_run {
+        return Ok(AlterResult {
+            sql,
+            executed: false,
+        });
+    }
+    let pool = session.pool().await?;
+    // MySQL 5.7 的预处理协议不支持 CREATE DATABASE，走文本协议执行我们生成的单条语句（所有输入已严格校验/引用）
+    sqlx::raw_sql(&sql)
+        .execute(&pool)
+        .await
+        .map_err(|e| alter_exec_err(&e))?;
+    Ok(AlterResult {
+        sql,
+        executed: true,
+    })
+}
+
+pub(crate) async fn create_table(
+    session: &MySqlSession,
+    spec: &CreateTableSpec,
+    dry_run: bool,
+) -> Result<AlterResult, AppError> {
+    // 先在默认转义口径下纯校验/构建，任何非法输入在连库前拒绝
+    let mut sql = build_create_table_sql(spec, false).map_err(AppError::invalid)?;
+    let pool = session.pool().await?;
+    let sql_mode: String = sqlx::query_scalar("SELECT @@SESSION.sql_mode")
+        .fetch_one(&pool)
+        .await
+        .map_err(|e| AppError::driver(e.to_string()))?;
+    let no_backslash = sql_mode.to_ascii_uppercase().contains("NO_BACKSLASH_ESCAPES");
+    if no_backslash {
+        sql = build_create_table_sql(spec, true).map_err(AppError::invalid)?;
+    }
+    if dry_run {
+        return Ok(AlterResult {
+            sql,
+            executed: false,
+        });
+    }
+    sqlx::query(&sql)
+        .execute(&pool)
+        .await
+        .map_err(|e| alter_exec_err(&e))?;
+    Ok(AlterResult {
+        sql,
+        executed: true,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -347,6 +561,7 @@ mod tests {
             name: name.into(),
             new_name: None,
             ty: None,
+            params: None,
             nullable: None,
             default_value: None,
         }
@@ -520,12 +735,12 @@ mod tests {
             build_alter_sql("f", &cols2, &[o], false).unwrap_err(),
             "第 1 项操作：目标列名 `b` 已存在"
         );
-        // 缺 ty / 缺 nullable
+        // Phase 1：ty 可省略（保留原类型与修饰符）；缺 nullable 仍拒绝
         let mut o = op("modify", "a");
         o.nullable = Some(true);
         assert_eq!(
-            build_alter_sql("f", &cols, &[o], false).unwrap_err(),
-            "第 1 项操作：修改列 `a` 缺少列类型"
+            build_alter_sql("f", &cols, &[o], false).unwrap(),
+            "ALTER TABLE f CHANGE COLUMN `a` `a` int(11) NULL"
         );
         let mut o = op("modify", "a");
         o.ty = Some("int(11)".into());
@@ -667,5 +882,348 @@ mod tests {
             sql,
             "ALTER TABLE `db`.`t` DROP COLUMN `b`, CHANGE COLUMN `a` `a` int(11) NULL, ADD COLUMN `c` decimal(10,2) NULL"
         );
+    }
+
+    #[test]
+    fn alter_params_structured_and_old_full_string_compatible() {
+        let mut add = op("add", "c");
+        add.ty = Some("INT UNSIGNED".into());
+        add.params = Some("10".into());
+        add.nullable = Some(false);
+        assert_eq!(
+            build_alter_sql("`db`.`t`", &[], &[add], false).unwrap(),
+            "ALTER TABLE `db`.`t` ADD COLUMN `c` int(10) unsigned NOT NULL"
+        );
+        // 旧式完整 ty 字符串（无 params）继续兼容
+        let mut old = op("add", "c");
+        old.ty = Some("int unsigned".into());
+        old.nullable = Some(true);
+        assert_eq!(
+            build_alter_sql("`db`.`t`", &[], &[old], false).unwrap(),
+            "ALTER TABLE `db`.`t` ADD COLUMN `c` int unsigned NULL"
+        );
+        let mut v = op("add", "v");
+        v.ty = Some("VARCHAR".into());
+        v.params = Some("100".into());
+        v.nullable = Some(true);
+        assert_eq!(
+            build_alter_sql("`db`.`t`", &[], &[v], false).unwrap(),
+            "ALTER TABLE `db`.`t` ADD COLUMN `v` varchar(100) NULL"
+        );
+        let mut d = op("add", "d");
+        d.ty = Some("DECIMAL UNSIGNED".into());
+        d.params = Some("10, 2".into());
+        d.nullable = Some(true);
+        assert_eq!(
+            build_alter_sql("`db`.`t`", &[], &[d], false).unwrap(),
+            "ALTER TABLE `db`.`t` ADD COLUMN `d` decimal(10,2) unsigned NULL"
+        );
+        // 旧全串 ty 已带括号时不得再给 params
+        let mut bad = op("add", "c");
+        bad.ty = Some("varchar(10)".into());
+        bad.params = Some("20".into());
+        bad.nullable = Some(true);
+        assert_eq!(
+            build_alter_sql("f", &[], &[bad], false).unwrap_err(),
+            "第 1 项操作：列类型 varchar(10) 已包含括号参数，不能再指定长度/参数"
+        );
+        // params 省略或 "" 视为未给：VARCHAR 仍缺必填长度
+        let mut v2 = op("add", "v");
+        v2.ty = Some("VARCHAR".into());
+        v2.params = Some("".into());
+        v2.nullable = Some(true);
+        assert_eq!(
+            build_alter_sql("f", &[], &[v2], false).unwrap_err(),
+            "第 1 项操作：列类型 VARCHAR 必须带长度参数（如 VARCHAR(64)）"
+        );
+        let mut v3 = op("add", "v");
+        v3.ty = Some("VARCHAR".into());
+        v3.params = Some("abc".into());
+        v3.nullable = Some(true);
+        assert_eq!(
+            build_alter_sql("f", &[], &[v3], false).unwrap_err(),
+            "第 1 项操作：长度/参数只能包含数字、逗号和空白（如 100 或 10,2）"
+        );
+    }
+
+    #[test]
+    fn modify_omitted_ty_preserves_original_and_params_changes_length() {
+        let cols = vec![
+            col("n", "int(11) unsigned", false, None, ""),
+            col("id", "int(11) unsigned", false, None, "auto_increment"),
+            col("name", "varchar(10)", true, None, ""),
+            col("e", "enum('a','b')", true, None, ""),
+        ];
+        // 省略 ty 且无 params：保留原类型/修饰符，只改可空性
+        let mut o = op("modify", "n");
+        o.nullable = Some(true);
+        assert_eq!(
+            build_alter_sql("`db`.`t`", &cols, &[o], false).unwrap(),
+            "ALTER TABLE `db`.`t` CHANGE COLUMN `n` `n` int(11) unsigned NULL"
+        );
+        // 省略 ty + params：替换括号参数并保留修饰符
+        let mut o = op("modify", "n");
+        o.params = Some("20".into());
+        o.nullable = Some(false);
+        assert_eq!(
+            build_alter_sql("`db`.`t`", &cols, &[o], false).unwrap(),
+            "ALTER TABLE `db`.`t` CHANGE COLUMN `n` `n` int(20) unsigned NOT NULL"
+        );
+        // 自增列：省略 ty + params + 改名，保留 AUTO_INCREMENT
+        let mut o = op("modify", "id");
+        o.new_name = Some("uid".into());
+        o.params = Some("20".into());
+        o.nullable = Some(false);
+        assert_eq!(
+            build_alter_sql("`db`.`t`", &cols, &[o], false).unwrap(),
+            "ALTER TABLE `db`.`t` CHANGE COLUMN `id` `uid` int(20) unsigned NOT NULL AUTO_INCREMENT"
+        );
+        // varchar 只改长度，保留字符集/排序规则属性
+        let mut o = op("modify", "name");
+        o.params = Some("50".into());
+        o.nullable = Some(true);
+        assert_eq!(
+            build_alter_sql("`db`.`t`", &cols, &[o], false).unwrap(),
+            "ALTER TABLE `db`.`t` CHANGE COLUMN `name` `name` varchar(50) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NULL"
+        );
+        // 新结构化 ty + params（+ 改名）
+        let mut o = op("modify", "name");
+        o.new_name = Some("title".into());
+        o.ty = Some("VARCHAR".into());
+        o.params = Some("32".into());
+        o.nullable = Some(true);
+        assert_eq!(
+            build_alter_sql("`db`.`t`", &cols, &[o], false).unwrap(),
+            "ALTER TABLE `db`.`t` CHANGE COLUMN `name` `title` varchar(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NULL"
+        );
+        // 旧式完整 ty 仍兼容
+        let mut o = op("modify", "name");
+        o.ty = Some("varchar(20)".into());
+        o.nullable = Some(true);
+        assert_eq!(
+            build_alter_sql("`db`.`t`", &cols, &[o], false).unwrap(),
+            "ALTER TABLE `db`.`t` CHANGE COLUMN `name` `name` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NULL"
+        );
+        // 旧全串 ty 已带括号 + params → 拒绝
+        let mut o = op("modify", "name");
+        o.ty = Some("varchar(10)".into());
+        o.params = Some("20".into());
+        o.nullable = Some(true);
+        assert_eq!(
+            build_alter_sql("f", &cols, &[o], false).unwrap_err(),
+            "第 1 项操作：列类型 varchar(10) 已包含括号参数，不能再指定长度/参数"
+        );
+        // 省略 ty + params，但原类型不可改参数（enum）→ 拒绝
+        let mut o = op("modify", "e");
+        o.params = Some("10".into());
+        o.nullable = Some(true);
+        assert_eq!(
+            build_alter_sql("f", &cols, &[o], false).unwrap_err(),
+            "第 1 项操作：列 `e` 的原类型 enum('a','b') 不支持修改长度/参数"
+        );
+        // params 与原参数相同且无其他变更 → 空操作
+        let mut o = op("modify", "name");
+        o.params = Some("10".into());
+        o.nullable = Some(true);
+        assert_eq!(
+            build_alter_sql("f", &cols, &[o], false).unwrap_err(),
+            "第 1 项操作：列 `name` 未发生任何变更（空操作）"
+        );
+    }
+
+    fn ccol(
+        name: &str,
+        ty: &str,
+        params: Option<&str>,
+        auto_increment: bool,
+        not_null: bool,
+        default: Option<&str>,
+    ) -> CreateColumn {
+        CreateColumn {
+            name: name.into(),
+            ty: ty.into(),
+            params: params.map(str::to_string),
+            auto_increment,
+            not_null,
+            default_value: default.map(str::to_string),
+        }
+    }
+
+    fn ctable(ns: &str, table: &str, columns: Vec<CreateColumn>, pk: Option<&[&str]>) -> CreateTableSpec {
+        CreateTableSpec {
+            ns: ns.into(),
+            table: table.into(),
+            columns,
+            primary_key: pk.map(|p| p.iter().map(|s| s.to_string()).collect()),
+        }
+    }
+
+    #[test]
+    fn create_database_sql_and_validation() {
+        assert_eq!(
+            build_create_database_sql(&CreateDatabaseSpec { name: "shop".into(), charset: None, collation: None }).unwrap(),
+            "CREATE DATABASE `shop`"
+        );
+        assert_eq!(
+            build_create_database_sql(&CreateDatabaseSpec { name: "shop".into(), charset: Some("utf8mb4".into()), collation: None }).unwrap(),
+            "CREATE DATABASE `shop` CHARACTER SET utf8mb4"
+        );
+        assert_eq!(
+            build_create_database_sql(&CreateDatabaseSpec { name: "shop".into(), charset: Some("".into()), collation: Some("utf8mb4_bin".into()) }).unwrap(),
+            "CREATE DATABASE `shop` COLLATE utf8mb4_bin"
+        );
+        assert_eq!(
+            build_create_database_sql(&CreateDatabaseSpec { name: " shop ".into(), charset: Some("utf8mb4".into()), collation: Some("utf8mb4_general_ci".into()) }).unwrap(),
+            "CREATE DATABASE `shop` CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci"
+        );
+        assert_eq!(
+            build_create_database_sql(&CreateDatabaseSpec { name: "a`b".into(), charset: None, collation: None }).unwrap(),
+            "CREATE DATABASE `a``b`"
+        );
+        let long_name = "x".repeat(65);
+        for bad in ["", "   ", "a\u{1}b", long_name.as_str()] {
+            assert!(build_create_database_sql(&CreateDatabaseSpec { name: bad.into(), charset: None, collation: None }).is_err(), "{bad:?}");
+        }
+        for cs in ["utf8mb4; DROP DATABASE x", "utf-8", "utf 8", "`x`"] {
+            assert!(build_create_database_sql(&CreateDatabaseSpec { name: "shop".into(), charset: Some(cs.into()), collation: None }).is_err(), "{cs:?}");
+        }
+        for coll in ["utf8mb4_bin; --", "utf8mb4-bin", "a b"] {
+            assert!(build_create_database_sql(&CreateDatabaseSpec { name: "shop".into(), charset: Some("utf8mb4".into()), collation: Some(coll.into()) }).is_err(), "{coll:?}");
+        }
+    }
+
+    #[test]
+    fn create_table_sql_snapshot_and_literal_defaults() {
+        let spec = ctable(
+            "shop",
+            "users",
+            vec![
+                ccol("id", "INT UNSIGNED", Some("10"), true, false, None),
+                ccol("name", "VARCHAR", Some("64"), false, true, None),
+                ccol("age", "INT", None, false, false, Some("0")),
+                ccol("note", "VARCHAR", Some("20"), false, false, Some("x")),
+                ccol("created_at", "DATETIME", None, false, false, Some("CURRENT_TIMESTAMP")),
+                ccol("bits", "BIT", Some("4"), false, true, Some("0b0101")),
+                ccol("bin", "VARBINARY", Some("4"), false, true, Some("0xAB")),
+                ccol("empty", "VARCHAR", Some("10"), false, false, Some("")),
+            ],
+            Some(&["id"]),
+        );
+        let want = r#"CREATE TABLE `shop`.`users` (
+  `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
+  `name` varchar(64) NOT NULL,
+  `age` int NULL DEFAULT '0',
+  `note` varchar(20) NULL DEFAULT 'x',
+  `created_at` datetime NULL DEFAULT CURRENT_TIMESTAMP,
+  `bits` bit(4) NOT NULL DEFAULT b'0101',
+  `bin` varbinary(4) NOT NULL DEFAULT 0xAB,
+  `empty` varchar(10) NULL DEFAULT '',
+  PRIMARY KEY (`id`)
+) ENGINE=InnoDB"#;
+        assert_eq!(build_create_table_sql(&spec, false).unwrap(), want);
+
+        // 复合主键按给定顺序；非自增主键列即使 notNull=false 也复核为 NOT NULL
+        let spec2 = ctable(
+            "d",
+            "t",
+            vec![
+                ccol("b", "VARCHAR", Some("10"), false, false, None),
+                ccol("a", "INT", None, false, false, None),
+                ccol("c", "TEXT", None, false, false, None),
+            ],
+            Some(&["b", "a"]),
+        );
+        assert_eq!(
+            build_create_table_sql(&spec2, false).unwrap(),
+            "CREATE TABLE `d`.`t` (\n  `b` varchar(10) NOT NULL,\n  `a` int NOT NULL,\n  `c` text NULL,\n  PRIMARY KEY (`b`, `a`)\n) ENGINE=InnoDB"
+        );
+
+        // 反斜杠默认值按 sql_mode 的两种转义口径编码；dry-run 与执行使用同一函数
+        let spec3 = ctable(
+            "d",
+            "t",
+            vec![ccol("a", "VARCHAR", Some("10"), false, false, Some("a\\b"))],
+            None,
+        );
+        assert!(build_create_table_sql(&spec3, false).unwrap().contains(r"DEFAULT 'a\\b'"));
+        assert!(build_create_table_sql(&spec3, true).unwrap().contains(r"DEFAULT 'a\b'"));
+
+        // 主键缺省/空数组 = 不建主键
+        let spec4 = ctable("d", "t", vec![ccol("a", "INT", None, false, false, None)], Some(&[]));
+        assert_eq!(
+            build_create_table_sql(&spec4, false).unwrap(),
+            "CREATE TABLE `d`.`t` (\n  `a` int NULL\n) ENGINE=InnoDB"
+        );
+    }
+
+    #[test]
+    fn create_table_rejects_invalid_specs() {
+        let base_col = || ccol("a", "INT", None, false, false, None);
+        assert_eq!(
+            build_create_table_sql(&ctable("d", "t", vec![], None), false).unwrap_err(),
+            "至少需要定义 1 列"
+        );
+        let long_table = "x".repeat(65);
+        for (ns, table) in [("", "t"), ("d", ""), ("d;x", ""), ("d", "t\u{1}"), ("d", long_table.as_str())] {
+            assert!(build_create_table_sql(&ctable(ns, table, vec![base_col()], None), false).is_err(), "{ns:?}.{table:?}");
+        }
+        let empty_name = build_create_table_sql(&ctable("d", "t", vec![ccol("", "INT", None, false, false, None)], None), false).unwrap_err();
+        assert!(empty_name.contains("第 1 列：非法列名"), "{empty_name}");
+        let dup = build_create_table_sql(
+            &ctable("d", "t", vec![ccol("a", "INT", None, false, false, None), ccol("A", "INT", None, false, false, None)], None),
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(dup, "列名重复：A");
+        let bad_ty = build_create_table_sql(&ctable("d", "t", vec![ccol("a", "ENUM", None, false, false, None)], None), false).unwrap_err();
+        assert!(bad_ty.starts_with("第 1 列：") && bad_ty.contains("列类型不能为空") == false, "{bad_ty}");
+        assert!(bad_ty.contains("不支持的列类型"), "{bad_ty}");
+        let varchar_missing = build_create_table_sql(&ctable("d", "t", vec![ccol("a", "VARCHAR", None, false, false, None)], None), false).unwrap_err();
+        assert!(varchar_missing.contains("必须带长度参数"), "{varchar_missing}");
+        let bad_params = build_create_table_sql(&ctable("d", "t", vec![ccol("a", "VARCHAR", Some("x"), false, false, None)], None), false).unwrap_err();
+        assert!(bad_params.contains("长度/参数只能包含数字"), "{bad_params}");
+
+        // 自增：必须在主键、仅整数、不能带默认值、最多一个
+        let auto_no_pk = build_create_table_sql(&ctable("d", "t", vec![ccol("id", "INT", None, true, false, None)], None), false).unwrap_err();
+        assert_eq!(auto_no_pk, "第 1 列：自增列必须同时设为主键");
+        let auto_not_int = build_create_table_sql(
+            &ctable("d", "t", vec![ccol("id", "DECIMAL", Some("10,2"), true, false, None)], Some(&["id"])),
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(auto_not_int, "第 1 列：仅整数类型可设自增");
+        let auto_default = build_create_table_sql(
+            &ctable("d", "t", vec![ccol("id", "INT", None, true, false, Some("1"))], Some(&["id"])),
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(auto_default, "第 1 列：自增列不能设置默认值");
+        let two_auto = build_create_table_sql(
+            &ctable(
+                "d",
+                "t",
+                vec![ccol("a", "INT", None, true, false, None), ccol("b", "BIGINT", None, true, false, None)],
+                Some(&["a", "b"]),
+            ),
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(two_auto, "自增列只能有一个");
+
+        // 主键：不存在/空名/重复
+        let pk_missing = build_create_table_sql(&ctable("d", "t", vec![base_col()], Some(&["zzz"])), false).unwrap_err();
+        assert_eq!(pk_missing, "主键列 zzz 不存在");
+        let pk_empty = build_create_table_sql(&ctable("d", "t", vec![base_col()], Some(&[""])), false).unwrap_err();
+        assert_eq!(pk_empty, "主键列名不能为空");
+        let pk_dup = build_create_table_sql(&ctable("d", "t", vec![base_col()], Some(&["a", "A"])), false).unwrap_err();
+        assert_eq!(pk_dup, "主键列重复：A");
+
+        // 默认值非法（BIT 字面值）
+        let bad_default = build_create_table_sql(
+            &ctable("d", "t", vec![ccol("bits", "BIT", Some("4"), false, true, Some("0101"))], None),
+            false,
+        )
+        .unwrap_err();
+        assert!(bad_default.contains("BIT 列默认值应写成"), "{bad_default}");
     }
 }

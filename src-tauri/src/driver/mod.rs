@@ -1,9 +1,10 @@
 use std::future::Future;
 
 use crate::dto::{
-    AlterReq, AlterResult, ApplyEditsReq, ColumnInfo, DriverDescriptor, EditResult, ExportReq,
-    StmtMode, StmtResult, StmtSpan, StmtVerdict, TableExportBatch, TableExportOpen, TableMeta,
-    TableRows, TableRowsReq, TableValues, TableValuesReq,
+    AlterReq, AlterResult, ApplyEditsReq, ColumnInfo, CreateDatabaseSpec, CreateTableSpec,
+    DriverDescriptor, EditResult, ExportReq, InsertScriptReq, StmtMode, StmtResult, StmtSpan,
+    StmtVerdict, TableExportBatch, TableExportOpen, TableMeta, TableRows, TableRowsReq, TableValues,
+    TableValuesReq,
 };
 use crate::error::AppError;
 
@@ -43,6 +44,15 @@ pub(crate) trait Driver: Send + Sync {
 
     /// 逐句守卫（纯函数）
     fn check_stmt(&self, stmt: &str, mode: StmtMode) -> StmtVerdict;
+
+    /// 展示用首个关键字（大写；纯注释/空白或可执行注释等返回 ""）
+    fn keyword(&self, stmt: &str) -> String;
+
+    /// 驱动引用标识符（各段以 . 连接；空 parts 或空段报 InvalidInput）；仅展示/复制
+    fn quote_identifier(&self, parts: &[String]) -> Result<String, AppError>;
+
+    /// 生成完整 SQL INSERT 脚本（纯函数，无连接）
+    fn encode_sql_insert(&self, req: &InsertScriptReq) -> Result<String, AppError>;
 }
 
 /// 会话：一条固定物理连接上的全部数据库操作
@@ -64,8 +74,16 @@ pub(crate) trait Session: Send + Sync {
         ns: &str,
         table: &str,
     ) -> impl Future<Output = Result<TableMeta, AppError>> + Send;
+    /// 原生建表/建视图 DDL 文本（只出不进）
+    fn table_ddl(&self, ns: &str, table: &str) -> impl Future<Output = Result<String, AppError>> + Send;
 
     fn exec(
+        &self,
+        stmt: &str,
+        row_cap: usize,
+    ) -> impl Future<Output = Result<StmtResult, AppError>> + Send;
+    /// 对单条语句生成并执行执行计划（不执行被解释语句；校验/前缀由驱动完成）
+    fn explain(
         &self,
         stmt: &str,
         row_cap: usize,
@@ -73,6 +91,8 @@ pub(crate) trait Session: Send + Sync {
 
     fn begin_manual(&self) -> impl Future<Output = Result<(), AppError>> + Send;
     fn begin_readonly(&self) -> impl Future<Output = Result<(), AppError>> + Send;
+    /// 开启导出快照事务（隔离级别 + 只读事务由驱动决定）
+    fn begin_snapshot(&self) -> impl Future<Output = Result<(), AppError>> + Send;
     fn commit(&self) -> impl Future<Output = Result<(), AppError>> + Send;
     fn rollback(&self) -> impl Future<Output = Result<(), AppError>> + Send;
 
@@ -91,6 +111,16 @@ pub(crate) trait Session: Send + Sync {
         req: &ApplyEditsReq,
     ) -> impl Future<Output = Result<EditResult, AppError>> + Send;
     fn alter(&self, req: &AlterReq) -> impl Future<Output = Result<AlterResult, AppError>> + Send;
+    fn create_database(
+        &self,
+        spec: &CreateDatabaseSpec,
+        dry_run: bool,
+    ) -> impl Future<Output = Result<AlterResult, AppError>> + Send;
+    fn create_table(
+        &self,
+        spec: &CreateTableSpec,
+        dry_run: bool,
+    ) -> impl Future<Output = Result<AlterResult, AppError>> + Send;
 
     /// 打开导出游标（消费会话）；失败时驱动自行回滚并关闭连接
     fn export_start(
@@ -153,6 +183,24 @@ impl DriverHandle {
             Self::MySql(x) => x.check_stmt(stmt, mode),
         }
     }
+
+    pub(crate) fn keyword(&self, stmt: &str) -> String {
+        match self {
+            Self::MySql(x) => x.keyword(stmt),
+        }
+    }
+
+    pub(crate) fn quote_identifier(&self, parts: &[String]) -> Result<String, AppError> {
+        match self {
+            Self::MySql(x) => x.quote_identifier(parts),
+        }
+    }
+
+    pub(crate) fn encode_sql_insert(&self, req: &InsertScriptReq) -> Result<String, AppError> {
+        match self {
+            Self::MySql(x) => x.encode_sql_insert(req),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -182,8 +230,14 @@ impl SessionHandle {
     pub(crate) async fn table_meta(&self, ns: &str, table: &str) -> Result<TableMeta, AppError> {
         forward_async!(self, table_meta(ns, table))
     }
+    pub(crate) async fn table_ddl(&self, ns: &str, table: &str) -> Result<String, AppError> {
+        forward_async!(self, table_ddl(ns, table))
+    }
     pub(crate) async fn exec(&self, stmt: &str, row_cap: usize) -> Result<StmtResult, AppError> {
         forward_async!(self, exec(stmt, row_cap))
+    }
+    pub(crate) async fn explain(&self, stmt: &str, row_cap: usize) -> Result<StmtResult, AppError> {
+        forward_async!(self, explain(stmt, row_cap))
     }
     pub(crate) async fn begin_manual(&self) -> Result<(), AppError> {
         forward_async!(self, begin_manual())
@@ -211,6 +265,20 @@ impl SessionHandle {
     }
     pub(crate) async fn alter(&self, req: &AlterReq) -> Result<AlterResult, AppError> {
         forward_async!(self, alter(req))
+    }
+    pub(crate) async fn create_database(
+        &self,
+        spec: &CreateDatabaseSpec,
+        dry_run: bool,
+    ) -> Result<AlterResult, AppError> {
+        forward_async!(self, create_database(spec, dry_run))
+    }
+    pub(crate) async fn create_table(
+        &self,
+        spec: &CreateTableSpec,
+        dry_run: bool,
+    ) -> Result<AlterResult, AppError> {
+        forward_async!(self, create_table(spec, dry_run))
     }
     pub(crate) async fn export_start(
         self,

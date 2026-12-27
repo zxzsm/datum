@@ -5,9 +5,8 @@ use std::fmt;
 pub(crate) enum AppError {
     /// 参数/配置/方言预检失败；文案原样给用户
     InvalidInput(String),
-    /// 驱动不支持的能力（后续阶段启用）
-    #[allow(dead_code)]
-    Unsupported { driver: &'static str, feature: &'static str },
+    /// 驱动不支持的能力（driver 为描述符展示名 label）
+    Unsupported { driver: String, feature: &'static str },
     /// 查询被取消
     #[allow(dead_code)]
     Cancelled,
@@ -24,6 +23,13 @@ impl AppError {
 
     pub(crate) fn driver(msg: impl Into<String>) -> Self {
         Self::Driver(msg.into())
+    }
+
+    pub(crate) fn unsupported(driver: impl Into<String>, feature: &'static str) -> Self {
+        Self::Unsupported {
+            driver: driver.into(),
+            feature,
+        }
     }
 
     pub(crate) fn user_message(&self) -> String {
@@ -87,7 +93,7 @@ mod tests {
         assert_eq!(serde_json::to_string(&e).unwrap(), "\"查询已取消\"");
         let e = AppError::SessionGone;
         assert!(serde_json::to_string(&e).unwrap().starts_with('"'));
-        let e = AppError::Unsupported { driver: "PostgreSQL", feature: "查询取消" };
+        let e = AppError::Unsupported { driver: "PostgreSQL".to_string(), feature: "查询取消" };
         assert_eq!(
             serde_json::to_string(&e).unwrap(),
             "\"PostgreSQL 不支持查询取消\""

@@ -289,6 +289,10 @@ function updateSbTx() {
 function syncTxUI() {
   var t = activeTab();
   if (REAL_MODE && isConsoleTab(t) && t.tx) state.tx = t.tx;
+  var dk = currentDriverKind();
+  if (state.tx === 'manual' && !can(dk, 'transaction.manual')) state.tx = 'auto';
+  if (state.tx === 'ro' && !can(dk, 'query.readonly')) state.tx = 'auto';
+  if (REAL_MODE && isConsoleTab(t) && t.tx && t.tx !== state.tx && !t.txSession) t.tx = state.tx;
   txLabelEl.textContent = 'Tx: ' + TX_LABEL[state.tx];
   syncChecks();
   updateSbTx();

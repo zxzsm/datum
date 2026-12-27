@@ -36,8 +36,13 @@ pub(crate) async fn tx_open(
     binding: Option<&str>,
     state: &TxState,
 ) -> Result<String, AppError> {
-    let session = open_session(spec, binding).await?;
     let driver = registry::driver(&spec.kind)?;
+    crate::service::require_capability(
+        &driver,
+        "手动事务",
+        driver.descriptor().capabilities.transaction.manual,
+    )?;
+    let session = open_session(spec, binding).await?;
     let built: Result<(String, CancelHandle), AppError> = async {
         session.begin_manual().await?;
         // 记下事务所在连接身份；以后每次操作前校验，连接一旦换过就作废会话（绝不能在新连接上继续）

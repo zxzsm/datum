@@ -136,6 +136,14 @@ pub(crate) async fn run_readonly(
     state: &QueryState,
 ) -> Result<Vec<StmtResult>, AppError> {
     let driver = registry::driver(&spec.kind)?;
+    crate::service::require_capability(
+        &driver,
+        "只读模式",
+        matches!(
+            driver.descriptor().capabilities.query.readonly.as_str(),
+            "serverTx" | "sessionGuard" | "keywordOnly"
+        ),
+    )?;
     let spans = split(&driver, sql)?;
     state.reset();
     let session = crate::service::open_session(spec, binding).await?;
@@ -158,6 +166,31 @@ pub(crate) async fn cancel(state: &QueryState) -> Result<(), AppError> {
         Some(handle) => handle.cancel().await,
         None => Ok(()),
     }
+}
+
+/// 执行计划（EXPLAIN）：独立短会话，不读取/提交/回滚手动事务；单条校验与方言前缀由驱动完成；
+/// 能力 query.explain 在建连前预检；ms 由共享层计时。
+pub(crate) async fn explain(
+    spec: &ConnSpec,
+    binding: Option<&str>,
+    sql: &str,
+) -> Result<StmtResult, AppError> {
+    let driver = registry::driver(&spec.kind)?;
+    crate::service::require_capability(
+        &driver,
+        "执行计划",
+        driver.descriptor().capabilities.query.explain,
+    )?;
+    let session = crate::service::open_session(spec, binding).await?;
+    let result: Result<StmtResult, AppError> = async {
+        let t0 = std::time::Instant::now();
+        let mut r = session.explain(sql, ROW_CAP).await?;
+        r.ms = t0.elapsed().as_millis() as u64;
+        Ok(r)
+    }
+    .await;
+    session.close().await;
+    result
 }
 
 #[cfg(test)]

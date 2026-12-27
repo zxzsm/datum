@@ -102,7 +102,7 @@
           <button class="wb-mi" data-cmd="commitTx" data-cap="transaction.manual" role="menuitem"><span class="wb-mi-ic"><svg class="ic ic-md"><use href="#i-check-square"/></svg></span><span>提交事务 COMMIT</span></button>
           <button class="wb-mi" data-cmd="rollbackTx" data-cap="transaction.manual" role="menuitem"><span class="wb-mi-ic"><svg class="ic ic-md"><use href="#i-rollback"/></svg></span><span>回滚事务 ROLLBACK</span></button>
           <div class="wb-sep" role="separator"></div>
-          <button class="wb-mi" data-cmd="stopQuery" role="menuitem"><span class="wb-mi-ic"><svg class="ic ic-md"><use href="#i-stop"/></svg></span><span>停止执行</span></button>
+          <button class="wb-mi" data-cmd="stopQuery" data-cap="query.cancel" role="menuitem"><span class="wb-mi-ic"><svg class="ic ic-md"><use href="#i-stop"/></svg></span><span>停止执行</span></button>
         </div></div>
       <div class="wb-mwrap"><button class="wb-mbtn" role="menuitem" data-menu="window" aria-haspopup="true" aria-expanded="false">窗口<span class="wb-macc">(W)</span></button>
         <div class="wb-pop" data-pop role="menu">
@@ -211,7 +211,7 @@
               <div class="wb-grp" data-cap="export.fullTable">导出全表（当前筛选/排序 · 已提交快照）</div>
               <button class="wb-mi" type="button" data-tb-export-all="csv" data-cap="export.fullTable" role="menuitem"><span>全表 CSV</span><span class="wb-mi-meta">分批读取整表</span></button>
               <button class="wb-mi" type="button" data-tb-export-all="json" data-cap="export.fullTable" role="menuitem"><span>全表 JSON</span><span class="wb-mi-meta">分批读取整表</span></button>
-              <button class="wb-mi" type="button" data-tb-export-all="sql" data-cap="export.sqlInsert" role="menuitem"><span>全表 SQL INSERT</span><span class="wb-mi-meta">分批读取整表</span></button>
+              <button class="wb-mi" type="button" data-tb-export-all="sql" data-cap="export.fullTable export.sqlInsert" role="menuitem"><span>全表 SQL INSERT</span><span class="wb-mi-meta">分批读取整表</span></button>
             </div></div>
         </div>
         <div class="wb-tb-filterbar">
@@ -351,23 +351,22 @@
       <div class="wb-modal-head"><h3 id="ddlTitle">新建数据库</h3></div>
       <div class="ddl-body">
         <div class="ddl-form" id="ddlDbForm">
-          <div class="ddl-row"><label for="ddlDbName">数据库名</label><input id="ddlDbName" type="text" spellcheck="false" autocomplete="off" placeholder="如 hs_report"></div>
-          <div class="ddl-row"><label for="ddlCharset">字符集</label><select id="ddlCharset"><option value="utf8mb4">utf8mb4</option><option value="utf8">utf8</option><option value="latin1">latin1</option></select></div>
-          <div class="ddl-row"><label for="ddlCollate">排序规则</label><input id="ddlCollate" type="text" spellcheck="false" autocomplete="off" placeholder="留空使用数据库默认，如 utf8mb4_general_ci"></div>
+          <div class="ddl-row"><label for="ddlDbName" id="ddlDbNameLabel">数据库名</label><input id="ddlDbName" type="text" spellcheck="false" autocomplete="off" placeholder="如 hs_report"></div>
+          <div id="ddlDbFields"></div>
           <div class="ddl-target" id="ddlDbTarget"></div>
         </div>
         <div class="ddl-form" id="ddlTableForm" hidden>
           <div class="ddl-row"><label>数据源</label><span class="ddl-ro" id="ddlDsName"></span></div>
-          <div class="ddl-row"><label for="ddlSchema">目标库</label><select id="ddlSchema"></select></div>
+          <div class="ddl-row"><label for="ddlSchema" id="ddlSchemaLabel">目标库</label><select id="ddlSchema"></select></div>
           <div class="ddl-row"><label for="ddlTableName">表名</label><input id="ddlTableName" type="text" spellcheck="false" autocomplete="off" placeholder="如 crm_demo"></div>
           <div class="ddl-cols-wrap">
             <table class="ddl-cols" aria-label="列定义">
-              <thead><tr><th>列名</th><th>类型</th><th>长度/参数</th><th title="允许 NULL">NULL</th><th title="主键">主键</th><th title="自增（仅整数类型且为主键）">自增</th><th>默认值（SQL 表达式）</th><th></th></tr></thead>
+              <thead><tr><th>列名</th><th>类型</th><th>长度/参数</th><th title="允许 NULL">NULL</th><th title="主键">主键</th><th title="自增（仅 descriptor 声明可自增的类型且为主键）">自增</th><th>默认值（字面值）</th><th></th></tr></thead>
               <tbody id="ddlColsBody"></tbody>
             </table>
           </div>
           <button class="wb-btn ddl-addcol" id="ddlAddCol" type="button">＋ 添加列</button>
-          <div class="ddl-note">默认值为 SQL 表达式（如 0、'x'、CURRENT_TIMESTAMP）；留空不生成 DEFAULT，预览原样展示请自行确认。自增仅整数类型且主键可用。</div>
+          <div class="ddl-note">默认值按字面值处理（如输入 0、x、CURRENT_TIMESTAMP）；留空不生成 DEFAULT。预览与校验由后端 dry-run 生成，确定后才执行。自增仅 descriptor 声明可自增的类型且主键可用。</div>
         </div>
         <div class="ddl-preview-wrap">
           <label class="ddl-preview-label" for="ddlPreview">SQL 预览（只读）</label>

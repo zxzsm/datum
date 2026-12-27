@@ -53,6 +53,19 @@ pub(crate) async fn rollback(pool: &MySqlPool) -> Result<(), AppError> {
     Ok(())
 }
 
+/// 导出快照：先设置 REPEATABLE READ 会话隔离级别，再开启只读事务（顺序与现状一致）
+pub(crate) async fn begin_snapshot(pool: &MySqlPool) -> Result<(), AppError> {
+    sqlx::raw_sql("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(pool)
+        .await
+        .map_err(|e| AppError::driver(e.to_string()))?;
+    sqlx::raw_sql("START TRANSACTION READ ONLY")
+        .execute(pool)
+        .await
+        .map_err(|e| AppError::driver(e.to_string()))?;
+    Ok(())
+}
+
 /// 单条语句执行：按首词分流结果集（raw_sql 文本协议）或 DML（affected）；
 /// row_cap 为共享层传入的行数上限；0 行结果用 describe 探测列定义，失败退回空列。
 pub(crate) async fn exec(pool: &MySqlPool, sql: &str, row_cap: usize) -> Result<StmtResult, AppError> {

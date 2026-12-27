@@ -11,10 +11,11 @@ mod sql;
 mod table;
 
 use crate::dto::{
-    AlterCaps, AlterReq, AlterResult, ApplyEditsReq, Badge, Capabilities, ColumnInfo, DdlDescriptor,
-    DriverDescriptor, EditResult, EditorDescriptor, ExportCaps, ExportReq, OptionField, QueryCaps,
-    SelectOption, StmtMode, StmtResult, StmtSpan, StmtVerdict, TableCaps, TableExportOpen, TableMeta,
-    TableRows, TableRowsReq, TableValues, TableValuesReq, TransactionCaps, TypeSpec,
+    AlterCaps, AlterReq, AlterResult, ApplyEditsReq, Badge, Capabilities, ColumnInfo,
+    CreateDatabaseSpec, CreateTableSpec, DdlDescriptor, DriverDescriptor, EditResult,
+    EditorDescriptor, ExportCaps, ExportReq, InsertScriptReq, OptionField, QueryCaps, SelectOption,
+    StmtMode, StmtResult, StmtSpan, StmtVerdict, TableCaps, TableExportOpen, TableMeta, TableRows,
+    TableRowsReq, TableValues, TableValuesReq, TransactionCaps, TypeSpec,
 };
 use crate::error::AppError;
 use conn::MySqlOptions;
@@ -181,6 +182,21 @@ pub(crate) fn normalize_options(raw: &serde_json::Value) -> Result<serde_json::V
     conn::MySqlOptions::normalize(raw)
 }
 
+/// 驱动引用标识符：每段反引号双写后以 `.` 连接；空 parts 或空段（含纯空白）→ InvalidInput。仅用于展示/复制。
+pub(crate) fn quote_identifier(parts: &[String]) -> Result<String, AppError> {
+    if parts.is_empty() {
+        return Err(AppError::invalid("标识符不能为空"));
+    }
+    let mut out: Vec<String> = Vec::with_capacity(parts.len());
+    for p in parts {
+        if p.trim().is_empty() {
+            return Err(AppError::invalid("标识符段不能为空"));
+        }
+        out.push(sql::esc_id(p));
+    }
+    Ok(out.join("."))
+}
+
 impl Driver for MySqlDriver {
     fn descriptor(&self) -> DriverDescriptor {
         descriptor()
@@ -188,6 +204,18 @@ impl Driver for MySqlDriver {
 
     fn normalize_options(&self, raw: &serde_json::Value) -> Result<serde_json::Value, AppError> {
         normalize_options(raw)
+    }
+
+    fn keyword(&self, stmt: &str) -> String {
+        lexer::first_keyword(stmt).unwrap_or_default()
+    }
+
+    fn quote_identifier(&self, parts: &[String]) -> Result<String, AppError> {
+        quote_identifier(parts)
+    }
+
+    fn encode_sql_insert(&self, req: &InsertScriptReq) -> Result<String, AppError> {
+        export::encode_sql_insert(req)
     }
 
     fn connect(
@@ -250,9 +278,26 @@ impl Session for MySqlSession {
         meta::read_table_meta(&pool, ns, table).await
     }
 
+    async fn table_ddl(&self, ns: &str, table: &str) -> Result<String, AppError> {
+        if !sql::ident_ok(ns) || !sql::ident_ok(table) {
+            return Err(AppError::invalid(
+                "非法标识符：库名/表名不能为空、不能含控制字符、长度不超过 64",
+            ));
+        }
+        let pool = self.pool().await?;
+        meta::table_ddl(&pool, ns, table).await
+    }
+
     async fn exec(&self, stmt: &str, row_cap: usize) -> Result<StmtResult, AppError> {
         let pool = self.pool().await?;
         query::exec(&pool, stmt, row_cap).await
+    }
+
+    async fn explain(&self, stmt: &str, row_cap: usize) -> Result<StmtResult, AppError> {
+        // 输入单条校验在驱动词法内完成（纯函数），非法输入不建连
+        let prefixed = lexer::explain_sql(stmt).map_err(AppError::invalid)?;
+        let pool = self.pool().await?;
+        query::exec(&pool, &prefixed, row_cap).await
     }
 
     async fn begin_manual(&self) -> Result<(), AppError> {
@@ -278,6 +323,11 @@ impl Session for MySqlSession {
         }
     }
 
+    async fn begin_snapshot(&self) -> Result<(), AppError> {
+        let pool = self.pool().await?;
+        query::begin_snapshot(&pool).await
+    }
+
     async fn canceller(&self) -> Result<CancelHandle, AppError> {
         let pool = self.pool().await?;
         let conn_id = query::conn_id(&pool).await?;
@@ -301,6 +351,22 @@ impl Session for MySqlSession {
 
     async fn alter(&self, req: &AlterReq) -> Result<AlterResult, AppError> {
         alter::alter(self, req).await
+    }
+
+    async fn create_database(
+        &self,
+        spec: &CreateDatabaseSpec,
+        dry_run: bool,
+    ) -> Result<AlterResult, AppError> {
+        alter::create_database(self, spec, dry_run).await
+    }
+
+    async fn create_table(
+        &self,
+        spec: &CreateTableSpec,
+        dry_run: bool,
+    ) -> Result<AlterResult, AppError> {
+        alter::create_table(self, spec, dry_run).await
     }
 
     async fn export_start(

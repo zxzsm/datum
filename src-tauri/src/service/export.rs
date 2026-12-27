@@ -4,9 +4,14 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::driver::ExportHandle;
-use crate::dto::{ConnSpec, ExportReq, TableExportBatch, TableExportOpen};
+use crate::dto::{
+    ColFilter, ConnSpec, ExportReq, InsertScriptReq, SortSpec, TableExportBatch, TableExportOpen,
+};
 use crate::error::AppError;
-use crate::service::{db_binding, open_session};
+use crate::registry;
+use crate::service::{
+    db_binding, open_session, require_capability, validate_col_filters, validate_sort_order,
+};
 
 /* ============ 全表导出会话注册表（只读快照、分批读取） ============ */
 
@@ -53,8 +58,18 @@ pub(crate) async fn table_export_open(
     where_expr: Option<String>,
     order_expr: Option<String>,
     page_size: u32,
+    col_filters: Vec<ColFilter>,
+    sort: Option<SortSpec>,
     state: &ExportState,
 ) -> Result<TableExportOpen, AppError> {
+    let driver = registry::driver(&spec.kind)?;
+    require_capability(
+        &driver,
+        "导出全表",
+        driver.descriptor().capabilities.export.full_table,
+    )?;
+    validate_sort_order(sort.as_ref(), order_expr.as_deref())?;
+    validate_col_filters(&col_filters)?;
     let page = page_size.clamp(1, EXPORT_PAGE_MAX);
     let req = ExportReq {
         ns: db.to_string(),
@@ -62,6 +77,8 @@ pub(crate) async fn table_export_open(
         where_expr,
         order_expr,
         page_size: page,
+        col_filters,
+        sort,
     };
     reap_exports(state).await;
     // 导出游标由驱动建立并拥有自己的固定连接；失败时驱动已回滚并关闭连接
@@ -114,4 +131,38 @@ pub(crate) async fn table_export_close(
         e.job.close().await;
     }
     Ok(())
+}
+
+/// 插入脚本文本生成（纯函数、无连接）；能力 export.sqlInsert 预检，Binary 列/空 columns 由驱动拒绝
+pub(crate) fn encode_sql_insert(kind: &str, req: &InsertScriptReq) -> Result<String, AppError> {
+    let driver = registry::driver(kind)?;
+    require_capability(
+        &driver,
+        "生成插入脚本",
+        driver.descriptor().capabilities.export.sql_insert,
+    )?;
+    driver.encode_sql_insert(req)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dto::{InsertColumn, InsertTarget, ValueKind};
+    use serde_json::json;
+
+    #[test]
+    fn encode_sql_insert_service_routes_to_registered_driver() {
+        let req = InsertScriptReq {
+            target: InsertTarget { db: "d".into(), table: "t".into() },
+            columns: vec![InsertColumn { name: "a".into(), kind: ValueKind::Num }],
+            rows: vec![vec![json!(1)]],
+        };
+        assert_eq!(
+            encode_sql_insert("mysql", &req).unwrap(),
+            "INSERT INTO \x60d\x60.\x60t\x60 (\x60a\x60) VALUES (1);\n"
+        );
+        let e = encode_sql_insert("postgres", &req).unwrap_err();
+        assert!(matches!(e, AppError::InvalidInput(_)));
+        assert!(e.user_message().contains("postgres"));
+    }
 }

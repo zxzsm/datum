@@ -51,6 +51,7 @@ function restoreSession() {
       tv.colFilters = sessionColFilters(x.colFilters);
       tv.sort = (x.sort && typeof x.sort === 'object' && typeof x.sort.c === 'number' && isFinite(x.sort.c) && x.sort.c >= 0 && (x.sort.dir === 'asc' || x.sort.dir === 'desc'))
         ? { c: Math.floor(x.sort.c), dir: x.sort.dir } : null;
+      if (tv.sort) tv.orderExpr = ''; /* 旧快照的 sort 优先（旧前端表头排序会同时写入派生 orderExpr），新契约两者互斥 */
       tv.loading = true; /* 占位：数据源加载完成后重新从数据库取数，不恢复任何行/未提交编辑 */
       /* _host/_port/_user 仅用于在数据源 id 变化后按连接身份找回密码（密码不落 localStorage）；hydrate 后删除 */
       t = { kind: 'table', name: (typeof x.name === 'string' && x.name) ? x.name : x.table, table: x.table, db: x.db,

@@ -237,6 +237,121 @@ pub(crate) fn validate_type(input: &str) -> Result<String, String> {
     Ok(out)
 }
 
+/// 把完整类型串拆为 (基名, 括号内参数, 括号后修饰符)；仅做语法切分，合法性由 validate_type 判定
+pub(crate) fn split_type_parts(ty: &str) -> (String, String, String) {
+    let raw = ty.trim();
+    let base_end = raw
+        .bytes()
+        .position(|b| !b.is_ascii_alphabetic())
+        .unwrap_or(raw.len());
+    let base = &raw[..base_end];
+    let full_rest = &raw[base_end..];
+    let mut rest = full_rest.trim_start();
+    let mut params = String::new();
+    if rest.starts_with('(') {
+        if let Some(close) = rest.find(')') {
+            params = rest[1..close].to_string();
+            rest = rest[close + 1..].trim_start();
+        }
+    }
+    (base.to_string(), params, rest.to_string())
+}
+
+/// 校验并规范化纯数字逗号参数列表（允许逗号/首尾空白，规范为无空格形式）；空串返回空串
+pub(crate) fn normalize_params(raw: &str) -> Result<String, String> {
+    let t = raw.trim();
+    if t.is_empty() {
+        return Ok(String::new());
+    }
+    let mut parts = Vec::new();
+    for seg in t.split(',') {
+        let p = seg.trim();
+        if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("长度/参数只能包含数字、逗号和空白（如 100 或 10,2）".into());
+        }
+        parts.push(p);
+    }
+    Ok(parts.join(","))
+}
+
+/// 结构化类型组装：ty 为基名+修饰符（如 "INT UNSIGNED"）或旧式全串；params 非空时插在基名与修饰符之间。
+/// ty 已带括号时不得再给 params（否则 InvalidInput）；组装后一律走 validate_type 严格校验。
+pub(crate) fn assemble_type(ty: &str, params: Option<&str>) -> Result<String, String> {
+    let raw = ty.trim();
+    if raw.is_empty() {
+        return Err("列类型不能为空".into());
+    }
+    let p = normalize_params(params.unwrap_or(""))?;
+    if p.is_empty() {
+        return validate_type(raw);
+    }
+    if raw.contains('(') {
+        return Err(format!("列类型 {} 已包含括号参数，不能再指定长度/参数", raw));
+    }
+    let (base, _existing, mods) = split_type_parts(raw);
+    if base.is_empty() {
+        return validate_type(raw);
+    }
+    let assembled = if mods.is_empty() {
+        format!("{}({})", base, p)
+    } else {
+        format!("{}({}) {}", base, p, mods)
+    };
+    validate_type(&assembled)
+}
+
+/// 保留原类型时是否允许修改长度参数：原类型已有纯数字括号，或基名属于可带可选长度参数的常见类型
+pub(crate) fn orig_params_editable(ty: &str) -> bool {
+    let (base, params, _mods) = split_type_parts(ty);
+    if !params.trim().is_empty() {
+        return normalize_params(&params).is_ok();
+    }
+    matches!(
+        base.to_ascii_lowercase().as_str(),
+        "tinyint"
+            | "smallint"
+            | "mediumint"
+            | "int"
+            | "integer"
+            | "bigint"
+            | "decimal"
+            | "numeric"
+            | "float"
+            | "double"
+            | "real"
+            | "char"
+            | "varchar"
+            | "binary"
+            | "varbinary"
+            | "bit"
+            | "year"
+            | "datetime"
+            | "timestamp"
+            | "time"
+    )
+}
+
+/// 保留原类型并替换/插入长度参数：保留基名与修饰符（如 unsigned/zerofill），随后走 validate_type
+pub(crate) fn orig_with_params(ty: &str, params: &str) -> Result<String, String> {
+    let p = normalize_params(params)?;
+    if p.is_empty() {
+        return Ok(ty.trim().to_string());
+    }
+    if !orig_params_editable(ty) {
+        return Err(format!("列类型 {} 不支持修改长度/参数", ty));
+    }
+    let (base, _existing, mods) = split_type_parts(ty);
+    if base.is_empty() {
+        return Err(format!("列类型 {} 不支持修改长度/参数", ty));
+    }
+    let assembled = if mods.is_empty() {
+        format!("{}({})", base, p)
+    } else {
+        format!("{}({}) {}", base, p, mods)
+    };
+    validate_type(&assembled)
+}
+
 /// 按会话 sql_mode 生成 MySQL 字符串字面量（单引号双写两种模式通用；反斜杠/控制字符仅在非 NO_BACKSLASH_ESCAPES 时转义）
 pub(crate) fn sql_str_lit(s: &str, no_backslash: bool) -> String {
     let mut out = String::with_capacity(s.len() + 2);
@@ -662,5 +777,117 @@ mod tests {
             rebuild_generated_def(&cur, false),
             "varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin GENERATED ALWAYS AS (concat(a,'x')) VIRTUAL"
         );
+    }
+
+    #[test]
+    fn normalize_params_accepts_digit_lists_and_rejects_junk() {
+        assert_eq!(normalize_params("").unwrap(), "");
+        assert_eq!(normalize_params("   ").unwrap(), "");
+        assert_eq!(normalize_params("100").unwrap(), "100");
+        assert_eq!(normalize_params(" 10,2 ").unwrap(), "10,2");
+        assert_eq!(normalize_params("10, 2").unwrap(), "10,2");
+        assert_eq!(normalize_params("1, 2, 3").unwrap(), "1,2,3");
+        for bad in ["a", "10,", ",2", "10,,2", "-1", "1.5", "10;2", "10 2", "10,2,3,4,x"] {
+            assert!(normalize_params(bad).is_err(), "expected error: {bad:?}");
+        }
+        assert_eq!(
+            normalize_params("abc").unwrap_err(),
+            "长度/参数只能包含数字、逗号和空白（如 100 或 10,2）"
+        );
+    }
+
+    #[test]
+    fn assemble_type_inserts_params_before_modifiers_and_validates() {
+        assert_eq!(assemble_type("INT", None).unwrap(), "int");
+        assert_eq!(assemble_type("INT", Some("")).unwrap(), "int");
+        assert_eq!(assemble_type("INT UNSIGNED", None).unwrap(), "int unsigned");
+        assert_eq!(
+            assemble_type("INT UNSIGNED", Some("10")).unwrap(),
+            "int(10) unsigned"
+        );
+        assert_eq!(
+            assemble_type("BIGINT UNSIGNED", Some("20")).unwrap(),
+            "bigint(20) unsigned"
+        );
+        assert_eq!(
+            assemble_type("VARCHAR", Some(" 100 ")).unwrap(),
+            "varchar(100)"
+        );
+        assert_eq!(
+            assemble_type("DECIMAL UNSIGNED", Some("10, 2")).unwrap(),
+            "decimal(10,2) unsigned"
+        );
+        assert_eq!(assemble_type("DECIMAL", Some("10,2")).unwrap(), "decimal(10,2)");
+        assert_eq!(assemble_type("CHAR", Some("1")).unwrap(), "char(1)");
+        assert_eq!(assemble_type("DATETIME", Some("3")).unwrap(), "datetime(3)");
+        // 旧式全串（已带括号）仍可用，但不得再给 params
+        assert_eq!(assemble_type("varchar(64)", None).unwrap(), "varchar(64)");
+        assert_eq!(
+            assemble_type("varchar(64)", Some("20")).unwrap_err(),
+            "列类型 varchar(64) 已包含括号参数，不能再指定长度/参数"
+        );
+        // 必填长度缺失 / 非法类型 / 非法修饰符
+        assert_eq!(
+            assemble_type("VARCHAR", None).unwrap_err(),
+            "列类型 VARCHAR 必须带长度参数（如 VARCHAR(64)）"
+        );
+        assert_eq!(assemble_type("", None).unwrap_err(), "列类型不能为空");
+        assert_eq!(assemble_type("  ", Some("10")).unwrap_err(), "列类型不能为空");
+        assert!(assemble_type("enum('a')", None).is_err());
+        assert!(assemble_type("BLOB", Some("10")).is_err());
+        assert!(assemble_type("INT", Some("abc")).is_err());
+        assert!(assemble_type("INT", Some("10; DROP")).is_err());
+        assert!(assemble_type("INT UNSIGNED; DROP", Some("10")).is_err());
+        assert!(assemble_type("INT", Some("10,2")).is_err());
+        assert!(assemble_type("INT(11)", Some("10")).is_err());
+    }
+
+    #[test]
+    fn orig_params_editable_and_replacement_preserve_modifiers() {
+        for ty in [
+            "int(11)",
+            "int(11) unsigned",
+            "decimal(10,2) unsigned",
+            "varchar(64)",
+            "char(1)",
+            "float(10,2)",
+            "datetime(3)",
+            "bit(8)",
+            "int",
+            "varchar",
+            "timestamp",
+            "year",
+        ] {
+            assert!(orig_params_editable(ty), "{ty}");
+        }
+        for ty in [
+            "enum('a','b')",
+            "set('a')",
+            "text",
+            "json",
+            "date",
+            "blob",
+            "tinytext",
+            "bool",
+            "geometry",
+            "decimal(10,x)",
+        ] {
+            assert!(!orig_params_editable(ty), "{ty}");
+        }
+        assert_eq!(orig_with_params("int(11)", "20").unwrap(), "int(20)");
+        assert_eq!(
+            orig_with_params("int(11) unsigned zerofill", "10").unwrap(),
+            "int(10) unsigned zerofill"
+        );
+        assert_eq!(orig_with_params("varchar(64)", "100").unwrap(), "varchar(100)");
+        assert_eq!(
+            orig_with_params("decimal(10,2) unsigned", "12,4").unwrap(),
+            "decimal(12,4) unsigned"
+        );
+        assert_eq!(orig_with_params("int", "10").unwrap(), "int(10)");
+        assert_eq!(orig_with_params("int(11)", "").unwrap(), "int(11)");
+        assert!(orig_with_params("enum('a','b')", "10").is_err());
+        assert!(orig_with_params("int unsigned", "abc").is_err());
+        assert!(orig_with_params("varchar(10)", "10,2").is_err());
     }
 }

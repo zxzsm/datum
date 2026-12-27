@@ -3,14 +3,131 @@ use std::collections::{HashMap, HashSet};
 use sqlx::{Column, Executor, Row, TypeInfo};
 
 use crate::dto::{
-    ApplyEditsReq, CellVal, EditResult, StmtCol, TableColumnMeta, TableRows, TableRowsReq,
-    TableValues, TableValuesReq,
+    ApplyEditsReq, CellVal, ColFilter, EditResult, SortSpec, StmtCol, TableColumnMeta, TableMeta,
+    TableRows, TableRowsReq, TableValues, TableValuesReq,
 };
 use crate::error::AppError;
 use super::codec::{bigint_strings, cell_json, stmt_col};
 use super::conn::MySqlSession;
 use super::meta::read_table_meta;
 use super::sql::{esc_id, has_top_level_semicolon};
+
+/// 有效 WHERE = 手写 whereExpr + 结构化列筛选（列间 AND；同列多值 OR；NULL 单独 IS NULL）。
+/// 非 NULL 值全部用 ? 占位并按 SQL 出现顺序返回绑定参数；列名按 meta 白名单校验后引用。
+pub(crate) fn build_where_clause(
+    where_frag: Option<&str>,
+    col_filters: &[ColFilter],
+    meta: &TableMeta,
+) -> Result<(String, Vec<String>), AppError> {
+    let mut params: Vec<String> = Vec::new();
+    let mut col_parts: Vec<String> = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+    for f in col_filters {
+        if f.values.is_empty() {
+            return Err(AppError::invalid(format!("列 {} 的筛选值不能为空", f.column)));
+        }
+        let col = meta
+            .columns
+            .iter()
+            .find(|c| c.name == f.column)
+            .ok_or_else(|| AppError::invalid(format!("列 {} 不存在", esc_id(&f.column))))?;
+        if !seen.insert(col.name.as_str()) {
+            return Err(AppError::invalid(format!("列筛选列名重复：{}", col.name)));
+        }
+        if col.binary {
+            return Err(AppError::invalid("二进制列不支持按值筛选"));
+        }
+        let mut placeholders: Vec<&str> = Vec::new();
+        let mut has_null = false;
+        for v in &f.values {
+            match v {
+                Some(s) => {
+                    placeholders.push("?");
+                    params.push(s.clone());
+                }
+                None => has_null = true,
+            }
+        }
+        let mut parts: Vec<String> = Vec::new();
+        if !placeholders.is_empty() {
+            parts.push(format!(
+                "CAST({} AS CHAR) COLLATE utf8mb4_bin IN ({})",
+                esc_id(&col.name),
+                placeholders.join(", ")
+            ));
+        }
+        if has_null {
+            parts.push(format!("{} IS NULL", esc_id(&col.name)));
+        }
+        let cond = if parts.len() == 1 {
+            format!("({})", parts[0])
+        } else {
+            format!(
+                "({})",
+                parts
+                    .iter()
+                    .map(|p| format!("({})", p))
+                    .collect::<Vec<_>>()
+                    .join(" OR ")
+            )
+        };
+        col_parts.push(cond);
+    }
+    let manual = where_frag.map(str::trim).filter(|s| !s.is_empty());
+    // 多行包裹：手动片段以 -- / # 行注释结尾时，换行避免吞掉右括号与后续 AND/ORDER BY/LIMIT
+    let effective = match (manual, col_parts.is_empty()) {
+        (Some(m), true) => Some(m.to_string()),
+        (Some(m), false) => Some(format!("({}\n) AND {}", m, col_parts.join(" AND "))),
+        (None, false) => Some(col_parts.join(" AND ")),
+        (None, true) => None,
+    };
+    let where_sql = effective
+        .map(|w| format!(" WHERE (\n{}\n)", w))
+        .unwrap_or_default();
+    Ok((where_sql, params))
+}
+
+/// 结构化 sort → ORDER BY 片段：`ORDER BY col dir, <其余主键列 ASC>`；列按 meta 白名单校验（二进制列也可排序）
+pub(crate) fn sort_order_clause(meta: &TableMeta, sort: &SortSpec) -> Result<String, AppError> {
+    let col = meta
+        .columns
+        .iter()
+        .find(|c| c.name == sort.column)
+        .ok_or_else(|| AppError::invalid(format!("列 {} 不存在", esc_id(&sort.column))))?;
+    let dir = match sort.dir.as_str() {
+        "asc" => "ASC",
+        "desc" => "DESC",
+        other => {
+            return Err(AppError::invalid(format!(
+                "排序方向不合法：{}（仅支持 asc / desc）",
+                other
+            )))
+        }
+    };
+    let mut items = vec![format!("{} {}", esc_id(&col.name), dir)];
+    for p in &meta.pk {
+        if !p.eq_ignore_ascii_case(&col.name) {
+            items.push(format!("{} ASC", esc_id(p)));
+        }
+    }
+    Ok(format!(" ORDER BY {}", items.join(", ")))
+}
+
+/// 默认主键升序（无主键返回空串）
+pub(crate) fn pk_order_clause(meta: &TableMeta) -> String {
+    if meta.pk.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " ORDER BY {}",
+            meta.pk
+                .iter()
+                .map(|c| format!("{} ASC", esc_id(c)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    }
+}
 
 /// where_expr / order_expr 是用户原始 SQL 片段（DataGrip 风格），空/纯空白忽略；limit 由共享层钳制。
 /// 数据查询走 prepared 单语句（拒绝多语句）；显式列出 SHOW FULL COLUMNS 的全部列（含 INVISIBLE）；
@@ -40,24 +157,17 @@ pub(crate) async fn table_rows(
     let from = format!("{}.{}", esc_id(db), esc_id(table));
     let pool = session.pool().await?;
     let meta = read_table_meta(&pool, db, table).await?;
-    // 多行包裹：where_expr 以 -- / # 行注释结尾时，换行避免吞掉右括号与后续 ORDER BY/LIMIT
-    let where_sql = where_frag
-        .map(|w| format!(" WHERE (\n{}\n)", w))
-        .unwrap_or_default();
-    let order_sql = if let Some(o) = order_frag {
+    if req.sort.is_some() && order_frag.is_some() {
+        return Err(AppError::invalid("排序方式 sort 与 orderExpr 不能同时指定"));
+    }
+    let (where_sql, params) = build_where_clause(where_frag, &req.col_filters, &meta)?;
+    let order_sql = if let Some(s) = req.sort.as_ref() {
+        sort_order_clause(&meta, s)?
+    } else if let Some(o) = order_frag {
         format!(" ORDER BY {}", o)
-    } else if !meta.pk.is_empty() {
-        // 分页顺序稳定：无 order_expr 时默认按主键 ASC 排序
-        format!(
-            " ORDER BY {}",
-            meta.pk
-                .iter()
-                .map(|c| format!("{} ASC", esc_id(c)))
-                .collect::<Vec<_>>()
-                .join(", ")
-        )
     } else {
-        String::new()
+        // 分页顺序稳定：无 order_expr/sort 时默认按主键 ASC 排序
+        pk_order_clause(&meta)
     };
     // 二进制类列只读展示：HEX/BIN/ST_AsText 表达式保留原列名 alias，其余列原样；WHERE/ORDER BY/COUNT 不受影响
     let col_list = meta
@@ -81,7 +191,11 @@ pub(crate) async fn table_rows(
         .await
         .map_err(|e| AppError::driver(e.to_string()))?;
     let run: Result<TableRows, AppError> = async {
-        let row = sqlx::query(&count_sql)
+        let mut count_q = sqlx::query(&count_sql);
+        for p in &params {
+            count_q = count_q.bind(p.as_str());
+        }
+        let row = count_q
             .fetch_one(&mut *tx)
             .await
             .map_err(|e| AppError::driver(e.to_string()))?;
@@ -91,7 +205,11 @@ pub(crate) async fn table_rows(
             .or_else(|_| row.try_get::<u64, _>(0))
             .map_err(|e| AppError::driver(e.to_string()))?;
         // prepared 单语句协议：天然拒绝分号后的第二条语句（raw_sql 带 CLIENT_MULTI_STATEMENTS，禁用）
-        let fetched = sqlx::query(&data_sql)
+        let mut data_q = sqlx::query(&data_sql);
+        for p in &params {
+            data_q = data_q.bind(p.as_str());
+        }
+        let fetched = data_q
             .fetch_all(&mut *tx)
             .await
             .map_err(|e| AppError::driver(e.to_string()))?;
@@ -176,10 +294,7 @@ pub(crate) async fn table_values(
     if where_frag.is_some_and(has_top_level_semicolon) {
         return Err(AppError::invalid("WHERE 不能包含分号或多条语句"));
     }
-    // 多行包裹：where_expr 以 -- / # 行注释结尾时，换行避免吞掉右括号与后续 ORDER BY/LIMIT
-    let where_sql = where_frag
-        .map(|w| format!(" WHERE (\n{}\n)", w))
-        .unwrap_or_default();
+    let (where_sql, params) = build_where_clause(where_frag, &req.col_filters, &meta)?;
     // 统一 CAST 成字符串再 DISTINCT/ORDER BY（别名 val）：BIGINT/日期/YEAR/BOOLEAN 等不丢不错，NULL 仍为 NULL；
     // WHERE 仍用原列。prepared 单语句：CAST 不被该列类型支持时数据库错误原样返回。
     // COLLATE utf8mb4_bin：按二进制排序规则去重/排序，避免连接默认 ci 排序规则把仅大小写/重音不同的值合并
@@ -192,7 +307,11 @@ pub(crate) async fn table_values(
         where_sql,
         lim + 1
     );
-    let fetched = sqlx::query(&sql)
+    let mut q = sqlx::query(&sql);
+    for p in &params {
+        q = q.bind(p.as_str());
+    }
+    let fetched = q
         .fetch_all(&pool)
         .await
         .map_err(|e| AppError::driver(e.to_string()))?;
@@ -440,5 +559,143 @@ pub(crate) async fn apply_edits(
             let _ = tx.rollback().await;
             Err(e)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dto::ValueKind;
+
+    fn meta(cols: &[(&str, &str, bool)], pk: &[&str]) -> TableMeta {
+        TableMeta {
+            columns: cols
+                .iter()
+                .map(|(n, t, binary)| TableColumnMeta {
+                    name: n.to_string(),
+                    ty: t.to_string(),
+                    kind: ValueKind::Other,
+                    nullable: true,
+                    default_value: None,
+                    extra: String::new(),
+                    pk: pk.iter().any(|p| p.eq_ignore_ascii_case(n)),
+                    auto: false,
+                    generated: false,
+                    binary: *binary,
+                })
+                .collect(),
+            pk: pk.iter().map(|s| s.to_string()).collect(),
+            editable: true,
+            reason: String::new(),
+        }
+    }
+
+    fn cf(column: &str, values: &[Option<&str>]) -> ColFilter {
+        ColFilter {
+            column: column.to_string(),
+            values: values.iter().map(|v| v.map(str::to_string)).collect(),
+        }
+    }
+
+    #[test]
+    fn where_clause_manual_only_matches_existing_wrapping() {
+        let m = meta(&[("a", "int", false)], &["id"]);
+        let (sql, params) = build_where_clause(Some("  a = 1  "), &[], &m).unwrap();
+        assert_eq!(sql, " WHERE (\na = 1\n)");
+        assert!(params.is_empty());
+        let (sql, params) = build_where_clause(None, &[], &m).unwrap();
+        assert_eq!(sql, "");
+        assert!(params.is_empty());
+        let (sql, _) = build_where_clause(Some("   "), &[], &m).unwrap();
+        assert_eq!(sql, "");
+    }
+
+    #[test]
+    fn where_clause_col_filters_or_null_and_binding_order() {
+        let m = meta(
+            &[("id", "int", false), ("c", "varchar(10)", false), ("d", "varchar(10)", false), ("bin", "blob", true)],
+            &["id"],
+        );
+        // 同列多值 OR + NULL：非 NULL 绑定、NULL 用 IS NULL，不占占位符
+        let (sql, params) = build_where_clause(None, &[cf("c", &[Some("Gold"), None, Some("gold")])], &m).unwrap();
+        assert_eq!(
+            sql,
+            " WHERE (\n((CAST(\x60c\x60 AS CHAR) COLLATE utf8mb4_bin IN (?, ?)) OR (\x60c\x60 IS NULL))\n)"
+        );
+        assert_eq!(params, vec!["Gold".to_string(), "gold".to_string()]);
+
+        // 多列 AND + 手写片段（多行包裹防行注释吞并）；绑定顺序与 SQL 占位符一致
+        let filters = vec![
+            cf("c", &[Some("a"), None, Some("b")]),
+            cf("d", &[Some("x'y\\z")]),
+        ];
+        let (sql, params) = build_where_clause(Some("id > 1 -- tail"), &filters, &m).unwrap();
+        assert_eq!(
+            sql,
+            " WHERE (\n(id > 1 -- tail\n) AND ((CAST(\x60c\x60 AS CHAR) COLLATE utf8mb4_bin IN (?, ?)) OR (\x60c\x60 IS NULL)) AND (CAST(\x60d\x60 AS CHAR) COLLATE utf8mb4_bin IN (?))\n)"
+        );
+        assert_eq!(params, vec!["a".to_string(), "b".to_string(), "x'y\\z".to_string()]);
+
+        // 仅 NULL → 只有 IS NULL，无绑定参数
+        let (sql, params) = build_where_clause(None, &[cf("c", &[None])], &m).unwrap();
+        assert_eq!(sql, " WHERE (\n(\x60c\x60 IS NULL)\n)");
+        assert!(params.is_empty());
+    }
+
+    #[test]
+    fn where_clause_rejects_bad_filters_without_leaking_values() {
+        let m = meta(&[("id", "int", false), ("c", "varchar(10)", false), ("bin", "blob", true)], &["id"]);
+        let e = build_where_clause(None, &[cf("nope", &[Some("v")])], &m).unwrap_err();
+        assert!(matches!(e, AppError::InvalidInput(_)));
+        assert!(e.user_message().contains("不存在"), "{}", e.user_message());
+        let e = build_where_clause(None, &[cf("bin", &[Some("v")])], &m).unwrap_err();
+        assert_eq!(e.user_message(), "二进制列不支持按值筛选");
+        let e = build_where_clause(None, &[cf("c", &[])], &m).unwrap_err();
+        assert!(matches!(e, AppError::InvalidInput(_)));
+        let e = build_where_clause(None, &[cf("c", &[Some("1")]), cf("c", &[Some("2")])], &m).unwrap_err();
+        assert_eq!(e.user_message(), "列筛选列名重复：c");
+    }
+
+    #[test]
+    fn sort_order_appends_other_primary_keys_and_allows_binary_columns() {
+        let m = meta(
+            &[("id", "int", false), ("created", "datetime", false), ("name", "varchar(10)", false), ("bin", "blob", true)],
+            &["id", "created"],
+        );
+        let s = |c: &str, d: &str| SortSpec { column: c.to_string(), dir: d.to_string() };
+        assert_eq!(
+            sort_order_clause(&m, &s("name", "asc")).unwrap(),
+            " ORDER BY \x60name\x60 ASC, \x60id\x60 ASC, \x60created\x60 ASC"
+        );
+        // 排序列本身是主键 → 其余主键列追加且不重复
+        assert_eq!(
+            sort_order_clause(&m, &s("created", "desc")).unwrap(),
+            " ORDER BY \x60created\x60 DESC, \x60id\x60 ASC"
+        );
+        // 二进制列也可按原生值排序
+        assert_eq!(
+            sort_order_clause(&m, &s("bin", "desc")).unwrap(),
+            " ORDER BY \x60bin\x60 DESC, \x60id\x60 ASC, \x60created\x60 ASC"
+        );
+        let no_pk = meta(&[("name", "varchar(10)", false)], &[]);
+        assert_eq!(
+            sort_order_clause(&no_pk, &s("name", "desc")).unwrap(),
+            " ORDER BY \x60name\x60 DESC"
+        );
+        let e = sort_order_clause(&m, &s("nope", "asc")).unwrap_err();
+        assert!(matches!(e, AppError::InvalidInput(_)));
+        assert!(e.user_message().contains("不存在"), "{}", e.user_message());
+        let e = sort_order_clause(&m, &s("name", "up")).unwrap_err();
+        assert!(matches!(e, AppError::InvalidInput(_)));
+        assert!(e.user_message().contains("排序方向"), "{}", e.user_message());
+        assert!(sort_order_clause(&m, &s("name", "ASC")).is_err());
+    }
+
+    #[test]
+    fn pk_order_clause_defaults_to_primary_key_asc() {
+        let m = meta(&[("id", "int", false), ("created", "datetime", false)], &["id", "created"]);
+        assert_eq!(pk_order_clause(&m), " ORDER BY \x60id\x60 ASC, \x60created\x60 ASC");
+        let none = meta(&[("a", "int", false)], &[]);
+        assert_eq!(pk_order_clause(&none), "");
     }
 }

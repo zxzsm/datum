@@ -317,6 +317,9 @@ pub(crate) struct AlterOp {
     pub(crate) new_name: Option<String>,
     #[serde(default)]
     pub(crate) ty: Option<String>,
+    /// 结构化长度/参数（纯数字逗号列表，如 "100" / "10,2"）；省略或 "" 视为未给
+    #[serde(default)]
+    pub(crate) params: Option<String>,
     #[serde(default)]
     pub(crate) nullable: Option<bool>,
     /// None（缺省或 null）= 无默认值；Some("") = 空字符串默认值
@@ -328,6 +331,124 @@ pub(crate) struct AlterOp {
 pub(crate) struct AlterResult {
     pub(crate) sql: String,
     pub(crate) executed: bool,
+}
+
+/// 列筛选条件：values 非空；非 null 按显示文本等值（绑定参数），null 只匹配 SQL NULL
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ColFilter {
+    #[serde(default)]
+    pub(crate) column: String,
+    #[serde(default)]
+    pub(crate) values: Vec<Option<String>>,
+}
+
+/// 结构化排序：与手写 orderExpr 互斥；dir 仅 "asc" | "desc"
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SortSpec {
+    #[serde(default)]
+    pub(crate) column: String,
+    #[serde(default)]
+    pub(crate) dir: String,
+}
+
+/// split_sql 返回项：start/end 为原文 UTF-16 code unit 半开区间 [start,end)，text === sql.slice(start,end)
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SplitStmt {
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) text: String,
+    pub(crate) keyword: String,
+}
+
+/// quote_identifier 返回项（仅展示/复制）
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct QuoteResult {
+    pub(crate) text: String,
+}
+
+/// get_table_ddl 返回项：原生 DDL 文本，只出不进
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TableDdlResult {
+    pub(crate) sql: String,
+}
+
+/// encode_sql_insert 的脚本列：只传 name + ValueKind（不传方言 ty）
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct InsertColumn {
+    #[serde(default)]
+    pub(crate) name: String,
+    pub(crate) kind: ValueKind,
+}
+
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct InsertTarget {
+    #[serde(default)]
+    pub(crate) db: String,
+    #[serde(default)]
+    pub(crate) table: String,
+}
+
+/// 驱动请求：生成插入脚本文本（纯函数，无连接）
+#[derive(Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct InsertScriptReq {
+    pub(crate) target: InsertTarget,
+    #[serde(default)]
+    pub(crate) columns: Vec<InsertColumn>,
+    #[serde(default)]
+    pub(crate) rows: Vec<Vec<serde_json::Value>>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct InsertScriptResult {
+    pub(crate) text: String,
+}
+
+/// 新建数据库 spec（契约 v2：name + 可选 charset/collation；空串/缺省=不指定）
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CreateDatabaseSpec {
+    #[serde(default)]
+    pub(crate) name: String,
+    #[serde(default)]
+    pub(crate) charset: Option<String>,
+    #[serde(default)]
+    pub(crate) collation: Option<String>,
+}
+
+/// 新建表列 spec：ty 为 ddl.types[].name；params 拼在基名与修饰符之间；default 为字面值语义
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CreateColumn {
+    #[serde(default)]
+    pub(crate) name: String,
+    #[serde(default)]
+    pub(crate) ty: String,
+    #[serde(default)]
+    pub(crate) params: Option<String>,
+    #[serde(default)]
+    pub(crate) auto_increment: bool,
+    #[serde(default)]
+    pub(crate) not_null: bool,
+    #[serde(default, rename = "default")]
+    pub(crate) default_value: Option<String>,
+}
+
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CreateTableSpec {
+    #[serde(default)]
+    pub(crate) ns: String,
+    #[serde(default)]
+    pub(crate) table: String,
+    #[serde(default)]
+    pub(crate) columns: Vec<CreateColumn>,
+    #[serde(default)]
+    pub(crate) primary_key: Option<Vec<String>>,
 }
 
 #[derive(Serialize)]
@@ -383,6 +504,8 @@ pub(crate) struct TableRowsReq {
     pub(crate) order_expr: Option<String>,
     pub(crate) limit: u32,
     pub(crate) offset: u32,
+    pub(crate) col_filters: Vec<ColFilter>,
+    pub(crate) sort: Option<SortSpec>,
 }
 
 /// 驱动请求：列筛选值
@@ -392,6 +515,7 @@ pub(crate) struct TableValuesReq {
     pub(crate) column: String,
     pub(crate) where_expr: Option<String>,
     pub(crate) limit: u32,
+    pub(crate) col_filters: Vec<ColFilter>,
 }
 
 /// 驱动请求：整批编辑
@@ -416,6 +540,8 @@ pub(crate) struct ExportReq {
     pub(crate) where_expr: Option<String>,
     pub(crate) order_expr: Option<String>,
     pub(crate) page_size: u32,
+    pub(crate) col_filters: Vec<ColFilter>,
+    pub(crate) sort: Option<SortSpec>,
 }
 
 #[cfg(test)]
@@ -583,5 +709,68 @@ mod tests {
         assert_eq!(edits.inserts[0].values[0].val.as_deref(), Some("x"));
         let empty: TableEdits = serde_json::from_str(r#"{}"#).unwrap();
         assert!(empty.updates.is_empty() && empty.deletes.is_empty() && empty.inserts.is_empty());
+    }
+
+    #[test]
+    fn phase1_dtos_deserialize_and_serialize_contract_shapes() {
+        let op: AlterOp = serde_json::from_str(
+            r#"{"op":"add","name":"c","ty":"INT UNSIGNED","params":"10","nullable":false}"#,
+        )
+        .unwrap();
+        assert_eq!(op.params.as_deref(), Some("10"));
+        let op: AlterOp = serde_json::from_str(r#"{"op":"modify","name":"c","nullable":true}"#).unwrap();
+        assert!(op.ty.is_none() && op.params.is_none());
+
+        let cf: ColFilter = serde_json::from_str(r#"{"column":"c","values":["a",null,"b"]}"#).unwrap();
+        assert_eq!(cf.column, "c");
+        assert_eq!(cf.values, vec![Some("a".into()), None, Some("b".into())]);
+        let sort: SortSpec = serde_json::from_str(r#"{"column":"c","dir":"desc"}"#).unwrap();
+        assert_eq!(sort.dir, "desc");
+
+        let db: CreateDatabaseSpec = serde_json::from_str(r#"{"name":"shop","charset":"utf8mb4","collation":"utf8mb4_bin"}"#).unwrap();
+        assert_eq!(db.charset.as_deref(), Some("utf8mb4"));
+        assert_eq!(db.collation.as_deref(), Some("utf8mb4_bin"));
+        let db: CreateDatabaseSpec = serde_json::from_str(r#"{"name":"shop"}"#).unwrap();
+        assert!(db.charset.is_none() && db.collation.is_none());
+
+        let spec: CreateTableSpec = serde_json::from_str(
+            r#"{"ns":"shop","table":"users","columns":[
+                {"name":"id","ty":"INT UNSIGNED","params":"10","autoIncrement":true,"notNull":true},
+                {"name":"s","ty":"VARCHAR","params":"10","notNull":false,"default":""},
+                {"name":"n","ty":"INT","default":null}
+            ],"primaryKey":["id"]}"#,
+        )
+        .unwrap();
+        assert_eq!(spec.ns, "shop");
+        assert_eq!(spec.table, "users");
+        assert_eq!(spec.primary_key.as_deref(), Some(&["id".to_string()][..]));
+        assert_eq!(spec.columns.len(), 3);
+        assert!(spec.columns[0].auto_increment && spec.columns[0].not_null);
+        assert!(spec.columns[0].default_value.is_none());
+        assert_eq!(spec.columns[1].default_value.as_deref(), Some(""));
+        assert!(spec.columns[2].default_value.is_none() && spec.columns[2].params.is_none());
+        let empty_spec: CreateTableSpec = serde_json::from_str(r#"{"ns":"d","table":"t"}"#).unwrap();
+        assert!(empty_spec.columns.is_empty() && empty_spec.primary_key.is_none());
+
+        let ins: InsertScriptReq = serde_json::from_str(
+            r#"{"target":{"db":"d","table":"t"},"columns":[{"name":"a","kind":"num"},{"name":"b","kind":"text"}],"rows":[[1,"x",null]]}"#,
+        )
+        .unwrap();
+        assert_eq!(ins.target.db, "d");
+        assert_eq!(ins.columns[0].kind, ValueKind::Num);
+        assert_eq!(ins.columns[1].kind, ValueKind::Text);
+        assert_eq!(ins.rows[0][2], serde_json::Value::Null);
+
+        let split = SplitStmt { start: 0, end: 8, text: "SELECT 1".into(), keyword: "SELECT".into() };
+        assert_eq!(serde_json::to_value(&split).unwrap(), json!({"start":0,"end":8,"text":"SELECT 1","keyword":"SELECT"}));
+        let quote = QuoteResult { text: "\x60a\x60".into() };
+        assert_eq!(serde_json::to_value(&quote).unwrap(), json!({"text":"\x60a\x60"}));
+        let ddl = TableDdlResult { sql: "CREATE TABLE t (id INT)".into() };
+        assert_eq!(serde_json::to_value(&ddl).unwrap(), json!({"sql":"CREATE TABLE t (id INT)"}));
+        let ins_out = InsertScriptResult { text: "x".into() };
+        assert_eq!(serde_json::to_value(&ins_out).unwrap(), json!({"text":"x"}));
+        // AlterOp params 字段序列化名保持 camelCase 的 params（同名单词），不出现 params_value 之类
+        let add = AlterResult { sql: "x".into(), executed: false };
+        assert_eq!(serde_json::to_value(&add).unwrap(), json!({"sql":"x","executed":false}));
     }
 }

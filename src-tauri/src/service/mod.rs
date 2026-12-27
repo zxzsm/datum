@@ -1,6 +1,9 @@
 use std::future::Future;
+use std::collections::HashSet;
 
-use crate::dto::{ColumnInfo, ConnArgs, ConnSpec};
+use crate::dto::{
+    ColFilter, ColumnInfo, ConnArgs, ConnSpec, QuoteResult, SortSpec, SplitStmt, TableDdlResult,
+};
 use crate::driver::{DriverHandle, SessionHandle};
 use crate::error::AppError;
 use crate::registry;
@@ -67,6 +70,78 @@ pub(crate) fn db_binding(db: &str) -> Option<&str> {
     }
 }
 
+/// 能力预检：驱动描述符未声明能力时返回 Unsupported（共享层统一文案，不产生任何副作用）
+pub(crate) fn require_capability(
+    driver: &DriverHandle,
+    feature: &'static str,
+    supported: bool,
+) -> Result<(), AppError> {
+    if supported {
+        Ok(())
+    } else {
+        Err(AppError::unsupported(driver.descriptor().label, feature))
+    }
+}
+
+/// colFilters 预检（不依赖连接）：values 非空、列名不重复
+pub(crate) fn validate_col_filters(filters: &[ColFilter]) -> Result<(), AppError> {
+    let mut seen: HashSet<&str> = HashSet::new();
+    for f in filters {
+        if f.values.is_empty() {
+            return Err(AppError::invalid(format!("列 {} 的筛选值不能为空", f.column)));
+        }
+        if !seen.insert(f.column.as_str()) {
+            return Err(AppError::invalid(format!("列筛选列名重复：{}", f.column)));
+        }
+    }
+    Ok(())
+}
+
+/// sort 预检（不依赖连接）：与手写 orderExpr 互斥；方向仅 asc/desc
+pub(crate) fn validate_sort_order(
+    sort: Option<&SortSpec>,
+    order_expr: Option<&str>,
+) -> Result<(), AppError> {
+    if let Some(s) = sort {
+        if order_expr.map(str::trim).is_some_and(|o| !o.is_empty()) {
+            return Err(AppError::invalid("排序方式 sort 与 orderExpr 不能同时指定"));
+        }
+        if s.dir != "asc" && s.dir != "desc" {
+            return Err(AppError::invalid(format!(
+                "排序方向不合法：{}（仅支持 asc / desc）",
+                s.dir
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// 纯函数命令 split_sql：与执行路径共用驱动词法 split_script/keyword；返回 UTF-16 半开区间与 trim 后文本
+pub(crate) fn split_script(kind: &str, sql: &str) -> Result<Vec<SplitStmt>, AppError> {
+    let driver = registry::driver(kind)?;
+    let spans = driver.split_script(sql)?;
+    Ok(spans
+        .into_iter()
+        .map(|span| {
+            let text = &sql[span.start..span.end];
+            SplitStmt {
+                start: sql[..span.start].encode_utf16().count(),
+                end: sql[..span.end].encode_utf16().count(),
+                keyword: driver.keyword(text),
+                text: text.to_string(),
+            }
+        })
+        .collect())
+}
+
+/// 纯函数命令 quote_identifier：按驱动引用后以 . 连接（仅展示/复制，不回传执行）
+pub(crate) fn quote_identifier(kind: &str, parts: &[String]) -> Result<QuoteResult, AppError> {
+    let driver = registry::driver(kind)?;
+    Ok(QuoteResult {
+        text: driver.quote_identifier(parts)?,
+    })
+}
+
 /// 打开固定单连接会话（binding 为表级命令的目标库；其余命令传 None）
 pub(crate) async fn open_session(
     spec: &ConnSpec,
@@ -112,6 +187,25 @@ pub(crate) async fn list_columns(
     table: &str,
 ) -> Result<Vec<ColumnInfo>, AppError> {
     with_session(spec, None, |s| async move { s.list_columns(db, table).await }).await
+}
+
+/// 原生建表/建视图 DDL（只读、仅展示/复制；能力 table.showCreate 在建连前预检）
+pub(crate) async fn get_table_ddl(
+    spec: &ConnSpec,
+    db: &str,
+    table: &str,
+) -> Result<TableDdlResult, AppError> {
+    let driver = registry::driver(&spec.kind)?;
+    require_capability(
+        &driver,
+        "查看建表语句",
+        driver.descriptor().capabilities.table.show_create,
+    )?;
+    with_session(spec, db_binding(db), |s| async move {
+        let sql = s.table_ddl(db, table).await?;
+        Ok(TableDdlResult { sql })
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -231,5 +325,96 @@ mod tests {
         assert_eq!(msg, "不支持的数据库类型：x");
         assert_eq!(db_binding("shop"), Some("shop"));
         assert_eq!(db_binding(""), None);
+    }
+
+    #[test]
+    fn split_script_returns_utf16_trimmed_spans_with_keywords() {
+        let sql = "  SELECT '中文😀';  -- note\nSELECT 2;  /*!50000 SELECT 3*/ ; /* only */ ;  ";
+        let items = split_script("mysql", sql).unwrap();
+        assert_eq!(items.len(), 3, "{items:?}");
+        let units: Vec<u16> = sql.encode_utf16().collect();
+        for it in &items {
+            // text === sql.slice(start, end)（按 UTF-16 code unit）
+            assert_eq!(String::from_utf16(&units[it.start..it.end]).unwrap(), it.text);
+            assert_eq!(it.text.trim(), it.text);
+        }
+        assert_eq!(items[0].text, "SELECT '中文😀'");
+        assert_eq!(items[0].start, 2);
+        assert_eq!(items[0].end - items[0].start, "SELECT '中文😀'".encode_utf16().count());
+        assert_eq!(items[0].keyword, "SELECT");
+        assert_eq!(items[1].text, "-- note\nSELECT 2");
+        assert_eq!(items[1].keyword, "SELECT");
+        assert_eq!(items[2].text, "/*!50000 SELECT 3*/");
+        // 可执行注释保留文本，展示用 keyword 为 ""
+        assert_eq!(items[2].keyword, "");
+
+        // 纯空白/纯注释/空串 → [] 不报错
+        for empty in ["", "   \t\n", "-- only comment\n", "/* a; b */ ; ;", " ;; "] {
+            assert_eq!(split_script("mysql", empty).unwrap(), Vec::new(), "{empty:?}");
+        }
+        // 与执行路径共用驱动词法：span 可直接切出同样语句
+        let sql2 = "SELECT 1; SELECT 'a;b';";
+        let items2 = split_script("mysql", sql2).unwrap();
+        let texts: Vec<&str> = items2.iter().map(|i| i.text.as_str()).collect();
+        assert_eq!(texts, vec!["SELECT 1", "SELECT 'a;b'"]);
+        assert_eq!(items2.iter().map(|i| i.keyword.as_str()).collect::<Vec<_>>(), vec!["SELECT", "SELECT"]);
+        assert!(matches!(split_script("unknown", "SELECT 1").unwrap_err(), AppError::InvalidInput(_)));
+    }
+
+    #[test]
+    fn quote_identifier_escapes_each_part_and_rejects_empty() {
+        let q = quote_identifier("mysql", &["db".to_string(), "t".to_string()]).unwrap();
+        assert_eq!(q.text, "\x60db\x60.\x60t\x60");
+        assert_eq!(
+            serde_json::to_value(&q).unwrap(),
+            json!({"text": "\x60db\x60.\x60t\x60"})
+        );
+        assert_eq!(
+            quote_identifier("mysql", &["a\x60b".to_string(), "c".to_string()]).unwrap().text,
+            "\x60a\x60\x60b\x60.\x60c\x60"
+        );
+        assert_eq!(quote_identifier("mysql", &["normal".to_string()]).unwrap().text, "\x60normal\x60");
+        assert_eq!(quote_identifier("mysql", &["表 名".to_string()]).unwrap().text, "\x60表 名\x60");
+        for bad in [vec![], vec!["a".to_string(), "".to_string()], vec!["   ".to_string()]] {
+            let e = quote_identifier("mysql", &bad).unwrap_err();
+            assert!(matches!(e, AppError::InvalidInput(_)), "{bad:?}");
+        }
+        assert!(matches!(quote_identifier("nope", &["a".to_string()]).unwrap_err(), AppError::InvalidInput(_)));
+    }
+
+    #[test]
+    fn capability_precheck_returns_unsupported_with_descriptor_label() {
+        let d = DriverHandle::MySql(crate::driver::MySqlDriver);
+        assert!(require_capability(&d, "执行计划", true).is_ok());
+        let e = require_capability(&d, "执行计划", false).unwrap_err();
+        assert!(matches!(e, AppError::Unsupported { .. }));
+        assert_eq!(e.user_message(), "MySQL 不支持执行计划");
+        assert_eq!(serde_json::to_string(&e).unwrap(), "\"MySQL 不支持执行计划\"");
+    }
+
+    #[test]
+    fn shared_filter_and_sort_prechecks_reject_before_connecting() {
+        assert!(validate_col_filters(&[]).is_ok());
+        assert!(validate_col_filters(&[ColFilter { column: "a".into(), values: vec![Some("1".into()), None] }]).is_ok());
+        let e = validate_col_filters(&[ColFilter { column: "a".into(), values: vec![] }]).unwrap_err();
+        assert!(matches!(e, AppError::InvalidInput(_)));
+        let e = validate_col_filters(&[
+            ColFilter { column: "a".into(), values: vec![Some("1".into())] },
+            ColFilter { column: "a".into(), values: vec![None] },
+        ])
+        .unwrap_err();
+        assert!(matches!(e, AppError::InvalidInput(_)));
+        assert!(e.user_message().contains("重复"), "{}", e.user_message());
+
+        let s = |dir: &str| SortSpec { column: "a".into(), dir: dir.into() };
+        assert!(validate_sort_order(None, Some("a ASC")).is_ok());
+        assert!(validate_sort_order(Some(&s("asc")), Some("  ")).is_ok());
+        assert!(validate_sort_order(Some(&s("desc")), None).is_ok());
+        let e = validate_sort_order(Some(&s("asc")), Some(" a DESC ")).unwrap_err();
+        assert!(matches!(e, AppError::InvalidInput(_)));
+        assert!(e.user_message().contains("不能同时指定"), "{}", e.user_message());
+        let e = validate_sort_order(Some(&s("up")), None).unwrap_err();
+        assert!(matches!(e, AppError::InvalidInput(_)));
+        assert!(e.user_message().contains("排序方向"), "{}", e.user_message());
     }
 }

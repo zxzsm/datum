@@ -5,6 +5,9 @@ var DRIVERS = Object.create(null), DRIVER_LIST = [], driversLoaded = false, driv
 /* 预览夹具：仅 !REAL_MODE 使用；真实模式描述符完全来自后端 list_drivers */
 function installPreviewDrivers() {
   if (driversLoaded) return;
+  /* preview only：演示词表仅用于浏览器预览；真实模式由后端 list_drivers 的 editor 提供 */
+  var previewKeywords = ('SELECT FROM WHERE AND OR NOT NULL IS IN EXISTS BETWEEN LIKE ILIKE GROUP BY ORDER LIMIT OFFSET AS JOIN LEFT RIGHT INNER OUTER FULL ON USING UNION ALL DISTINCT INSERT INTO VALUES UPDATE SET DELETE CREATE TABLE ALTER DROP INDEX VIEW SCHEMA PRIMARY KEY FOREIGN REFERENCES DEFAULT CONSTRAINT EXPLAIN ANALYZE BUFFERS VERBOSE INTERVAL CASE WHEN THEN ELSE END ASC DESC HAVING WITH RECURSIVE RETURNING TRUNCATE CASCADE IF BEGIN COMMIT ROLLBACK').split(' ');
+  var previewFunctions = ('COUNT SUM AVG MIN MAX COALESCE DATE_TRUNC NOW LOWER UPPER LENGTH ROUND CAST PG_SIZE_PRETTY PG_TOTAL_RELATION_SIZE PG_RELATION_SIZE SUBSTRING CONCAT').split(' ');
   var mysql = {
     id: 'mysql',
     label: 'MySQL',
@@ -55,7 +58,7 @@ function installPreviewDrivers() {
         { key: 'collation', label: '排序规则', type: 'text', required: false, default: '', placeholder: '留空使用数据库默认，如 utf8mb4_general_ci' }
       ]
     },
-    editor: { keywords: KEYWORD_LIST.slice(), functions: Array.from(FUNC_WORDS), identifierQuote: '\u0060' }
+    editor: { keywords: previewKeywords, functions: previewFunctions, identifierQuote: '\u0060' }
   };
   DRIVERS.mysql = mysql;
   DRIVER_LIST = [mysql];
@@ -195,7 +198,14 @@ var api = {
   alterTable: function (args) { return driverInvoke('alter_table', args); },
   tableExportOpen: function (args) { return driverInvoke('table_export_open', args); },
   tableExportFetch: function (sessionId) { return driverInvoke('table_export_fetch', { sessionId: sessionId }); },
-  tableExportClose: function (sessionId) { return driverInvoke('table_export_close', { sessionId: sessionId }); }
+  tableExportClose: function (sessionId) { return driverInvoke('table_export_close', { sessionId: sessionId }); },
+  splitSql: function (kind, sql) { return driverInvoke('split_sql', { kind: kind, sql: sql }); },
+  explainQuery: function (conn, sql, defaultDb) { return driverInvoke('explain_query', connArgsOf(conn, { sql: sql, defaultDb: defaultDb || '' })); },
+  quoteIdentifier: function (kind, parts) { return driverInvoke('quote_identifier', { kind: kind, parts: Array.isArray(parts) ? parts : [] }); },
+  getTableDDL: function (conn, db, table) { return driverInvoke('get_table_ddl', connArgsOf(conn, { db: db, table: table })); },
+  encodeSqlInsert: function (kind, target, columns, rows) { return driverInvoke('encode_sql_insert', { kind: kind, target: target, columns: columns, rows: rows }); },
+  createDatabase: function (conn, spec, dryRun) { return driverInvoke('create_database', connArgsOf(conn, { spec: spec, dryRun: !!dryRun })); },
+  createTable: function (conn, spec, dryRun) { return driverInvoke('create_table', connArgsOf(conn, { spec: spec, dryRun: !!dryRun })); }
 };
 
 /* ---- 通用表单字段：connectionFields / ddl.databaseFields 共用（text/password/number/select/namespaces） ---- */
@@ -293,8 +303,8 @@ function syncCapabilities() {
   var kind = currentDriverKind();
   var reason = '当前驱动（' + driverLabel(kind) + '）不支持此功能';
   document.querySelectorAll('[data-cap]').forEach(function (el) {
-    var path = el.getAttribute('data-cap');
-    var ok = can(kind, path);
+    var paths = String(el.getAttribute('data-cap') || '').split(/\s+/).filter(Boolean);
+    var ok = paths.length > 0 && paths.every(function (p) { return can(kind, p); });
     if (!Object.prototype.hasOwnProperty.call(el.dataset, 'capTitle')) el.dataset.capTitle = el.getAttribute('title') || '';
     var isMenu = el.classList.contains('wb-mi') || el.classList.contains('wb-grp') || !!el.closest('.wb-pop');
     if (isMenu) {
@@ -303,10 +313,18 @@ function syncCapabilities() {
       var busyBlocked = state.txBusy && el.dataset.cmd && ['commitTx', 'rollbackTx', 'tx:auto', 'tx:manual', 'tx:ro'].indexOf(el.dataset.cmd) >= 0;
       el.disabled = !ok || !!busyBlocked;
     }
-    if (ok) {
-      if (el.dataset.capTitle) el.setAttribute('title', el.dataset.capTitle); else el.removeAttribute('title');
-    } else {
+    if (!ok) {
       el.setAttribute('title', reason);
+    } else {
+      var title = el.dataset.capTitle || '';
+      if (paths.indexOf('query.readonly') >= 0) {
+        var ro = capValue(kind, 'query.readonly');
+        if (ro === 'sessionGuard') title = '只读模式：由会话/事务守卫限制写入（非服务器强制）';
+        else if (ro === 'keywordOnly') title = '只读模式：仅按关键字限制写入（非服务器强制）';
+      } else if (paths.indexOf('query.cancel') >= 0 && capValue(kind, 'query.cancel') === 'betweenStatements') {
+        title = '停止执行（当前语句结束后生效）';
+      }
+      if (title) el.setAttribute('title', title); else el.removeAttribute('title');
     }
   });
   var stopBtn = document.getElementById('btnStop');

@@ -258,6 +258,35 @@ pub(crate) fn check_stmt_mode(sql: &str, mode: StmtMode) -> StmtVerdict {
     }
 }
 
+/// 校验并改写 EXPLAIN 输入（纯函数，不执行 SQL）：仅接受单条语句；拒绝空/纯注释、第二句、尾随内容、
+/// 已以 EXPLAIN 开头的语句与可执行注释开头；MySQL 生成 `EXPLAIN ` + 原语句（前缀 EXPLAIN 加一个空格）。
+pub(crate) fn explain_sql(input: &str) -> Result<String, String> {
+    let trimmed = trim_sql(input);
+    if trimmed.is_empty() {
+        return Err("没有可执行的 SQL：请输入要解释的语句".into());
+    }
+    let spans = split_stmts(trimmed);
+    if spans.is_empty() {
+        return Err("没有可执行的 SQL：请输入要解释的语句".into());
+    }
+    if spans.len() > 1 {
+        return Err("解释执行计划一次只能执行一条语句".into());
+    }
+    let span = spans[0];
+    // 只允许第一句之后有空白或分号；拒绝尾随内容（含尾随注释/未闭合片段）
+    let tail = &trimmed[span.end..];
+    if !tail.chars().all(|c| is_sql_ws(c) || c == ';') {
+        return Err("解释执行计划一次只能执行一条语句，不能包含第二句或尾随内容".into());
+    }
+    let stmt = &trimmed[span.start..span.end];
+    match first_keyword(stmt) {
+        Err(()) => Err("不支持以可执行注释开头的语句".into()),
+        Ok(kw) if kw.is_empty() => Err("没有可执行的 SQL：请输入要解释的语句".into()),
+        Ok(kw) if kw == "EXPLAIN" => Err("该语句已是 EXPLAIN，不能重复解释".into()),
+        Ok(_) => Ok(format!("EXPLAIN {}", stmt)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -524,5 +553,56 @@ mod tests {
         for q in ["SELECT 1", "DROP TABLE t", "COMMIT", "SET @a=1", "/*!50000 SELECT 1*/", "/* c */"] {
             assert_eq!(check_stmt_mode(q, StmtMode::Auto), StmtVerdict::Allow, "{q}");
         }
+    }
+
+    #[test]
+    fn explain_sql_accepts_single_statement_and_prefixes() {
+        assert_eq!(explain_sql("SELECT 1").unwrap(), "EXPLAIN SELECT 1");
+        assert_eq!(explain_sql("  select 1  ").unwrap(), "EXPLAIN select 1");
+        assert_eq!(explain_sql("SELECT 1;").unwrap(), "EXPLAIN SELECT 1");
+        assert_eq!(explain_sql("SELECT 1 ; ; ").unwrap(), "EXPLAIN SELECT 1");
+        assert_eq!(
+            explain_sql("SELECT '中文😀'").unwrap(),
+            "EXPLAIN SELECT '中文😀'"
+        );
+        assert_eq!(explain_sql("-- note\nSELECT 1").unwrap(), "EXPLAIN -- note\nSELECT 1");
+        assert_eq!(explain_sql("(SELECT 1)").unwrap(), "EXPLAIN (SELECT 1)");
+        assert_eq!(
+            explain_sql("UPDATE t SET a=1 WHERE id=1").unwrap(),
+            "EXPLAIN UPDATE t SET a=1 WHERE id=1"
+        );
+        // 单条语句内的行注释随语句保留
+        assert_eq!(explain_sql("SELECT 1 -- note").unwrap(), "EXPLAIN SELECT 1 -- note");
+    }
+
+    #[test]
+    fn explain_sql_rejects_empty_multi_trailing_and_already_explain() {
+        for bad in [
+            "",
+            "   \n\t ",
+            "-- only comment\n",
+            "/* only comment */",
+            ";;;",
+            "SELECT 1; SELECT 2",
+            "SELECT 1; DROP TABLE t",
+            "EXPLAIN SELECT 1",
+            "  explain select 1",
+            "/* lead */ EXPLAIN SELECT 1",
+            "-- note\nEXPLAIN SELECT 1",
+            "SELECT 1; -- trailing comment",
+            "SELECT 1; /* trailing */",
+            "SELECT 1; 'unterminated",
+            "/*!50000 SELECT 1*/",
+        ] {
+            assert!(explain_sql(bad).is_err(), "expected error: {bad:?}");
+        }
+        assert_eq!(
+            explain_sql("EXPLAIN SELECT 1").unwrap_err(),
+            "该语句已是 EXPLAIN，不能重复解释"
+        );
+        assert_eq!(
+            explain_sql("SELECT 1; SELECT 2").unwrap_err(),
+            "解释执行计划一次只能执行一条语句"
+        );
     }
 }

@@ -40,8 +40,11 @@ fn main() {
             commands::datasource::list_databases,
             commands::datasource::list_tables,
             commands::datasource::list_columns,
+            commands::datasource::split_sql,
+            commands::datasource::quote_identifier,
             commands::query::run_query,
             commands::query::run_readonly_query,
+            commands::query::explain_query,
             commands::tx::tx_open,
             commands::tx::tx_query,
             commands::tx::tx_commit,
@@ -52,10 +55,14 @@ fn main() {
             commands::table::table_rows,
             commands::table::table_values,
             commands::table::table_apply_edits,
+            commands::table::get_table_ddl,
             commands::alter::alter_table,
+            commands::alter::create_database,
+            commands::alter::create_table,
             commands::export::table_export_open,
             commands::export::table_export_fetch,
-            commands::export::table_export_close
+            commands::export::table_export_close,
+            commands::export::encode_sql_insert
         ])
         .run(tauri::generate_context!())
         .expect("error while running Datum Design System");

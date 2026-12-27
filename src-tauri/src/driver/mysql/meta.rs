@@ -80,6 +80,21 @@ pub(crate) async fn list_columns(
         .collect())
 }
 
+/// 返回原生建表/建视图 DDL 文本（SHOW CREATE TABLE 的第二列；视图返回 Create View 列）。只出不进，不执行。
+pub(crate) async fn table_ddl(pool: &MySqlPool, db: &str, table: &str) -> Result<String, AppError> {
+    let sql = format!("SHOW CREATE TABLE {}.{}", esc_id(db), esc_id(table));
+    // SHOW CREATE TABLE/VIEW 在 MySQL 5.7 预处理协议下不可用（ER_UNSUPPORTED_PS），走文本协议；输入已引用/校验
+    let rows = sqlx::raw_sql(&sql)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| AppError::driver(e.to_string()))?;
+    let row = rows
+        .first()
+        .ok_or_else(|| AppError::driver("SHOW CREATE 返回空结果"))?;
+    row.try_get::<String, _>(1)
+        .map_err(|e| AppError::driver(e.to_string()))
+}
+
 /// SHOW FULL COLUMNS + information_schema.TABLES：仅 BASE TABLE 且有主键时可编辑
 pub(crate) async fn read_table_meta(
     pool: &MySqlPool,

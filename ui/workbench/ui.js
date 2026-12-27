@@ -227,25 +227,59 @@ function setDensity(d, silent) {
 function copyRef() {
   var node = nodeById[state.selectedId];
   if (!node) return;
-  var ns = (node.kind === 'column') ? '' : (node.namespace || node.schema || (node.kind === 'namespace' ? node.label : '') || '');
-  var ref = ns ? '`' + ns + '`.`' + node.label + '`' : '`' + node.label + '`';
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(ref).then(function () { WB.toast('已复制 ' + ref, 'success'); },
-      function () { WB.toast('引用：' + ref, 'info', 1800); });
+  var parts = [];
+  if (node.kind === 'column') {
+    if (node.label) parts.push(String(node.label));
   } else {
-    WB.toast('引用：' + ref, 'info', 1800);
+    var ns = (node.kind === 'namespace') ? (node.namespace || node.label || '') : (node.namespace || '');
+    if (ns) parts.push(String(ns));
+    if (node.kind !== 'namespace' && node.label) parts.push(String(node.label));
   }
+  if (!parts.length) return;
+  var kind = node.driverKind || (node.conn && node.conn.kind) || currentDriverKind();
+  function applyRef(ref) {
+    if (!ref) { WB.toast('复制引用失败：未获取到引用文本', 'danger', 3200); return; }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(ref).then(function () { WB.toast('已复制 ' + ref, 'success'); },
+        function () { fallbackCopy(ref); });
+    } else fallbackCopy(ref);
+  }
+  if (!REAL_MODE) {
+    /* preview only：浏览器预览按 descriptor 的 identifierQuote 展示引用文本；真实模式由后端 quote_identifier 生成 */
+    var desc = driverOf(kind) || {};
+    var q = (desc.editor && typeof desc.editor.identifierQuote === 'string') ? desc.editor.identifierQuote : '';
+    var ref = q ? parts.map(function (p) { return q + String(p).split(q).join(q + q) + q; }).join('.') : parts.join('.');
+    applyRef(ref);
+    return;
+  }
+  api.quoteIdentifier(kind, parts).then(function (res) {
+    applyRef(res && typeof res.text === 'string' ? res.text : '');
+  }, function (e) {
+    WB.toast('复制引用失败：' + shortErr(errText(e)), 'danger', 3600);
+  });
 }
 
 function insertDDL() {
   var node = nodeById[state.selectedId];
   if (!node || node.kind !== 'table') { WB.toast('请先在左侧资源管理器中选择一张表', 'info'); return; }
-  if (!requireCap(node.driverKind || currentDriverKind(), 'table.showCreate', '查看建表 DDL')) return;
+  var kind = node.driverKind || (node.conn && node.conn.kind) || currentDriverKind();
+  if (!requireCap(kind, 'table.showCreate', '查看建表 DDL')) return;
   if (!isConsoleTab(activeTab())) { WB.toast('请在控制台中插入 DDL；表数据页签可直接用 DDL 按钮查看建表语句', 'info', 2800); return; }
-  var ns = node.namespace || '';
-  insertAtCursor('\nSHOW CREATE TABLE `' + ns + '`.`' + node.label + '`;');
-  markDirty();
-  WB.toast('已插入 SHOW CREATE TABLE `' + ns + '`.`' + node.label + '`', 'success');
+  if (!REAL_MODE) { WB.toast('浏览器预览不生成真实建表 DDL（需桌面端连接）', 'info', 2800); return; }
+  var en = node.dsId ? dsEntryById(String(node.dsId)) : null;
+  var conn = en ? connOfEntry(en) : ((node.conn && node.conn.kind && node.conn.options) ? node.conn : null);
+  if (!conn) { WB.toast('未找到数据源连接', 'danger', 3200); return; }
+  api.getTableDDL(conn, node.namespace || '', node.label).then(function (res) {
+    var ddl = res && typeof res.sql === 'string' ? res.sql : '';
+    if (!ddl.trim()) { WB.toast('后端未返回建表 DDL', 'warning', 3200); return; }
+    if (!isConsoleTab(activeTab())) { WB.toast('请在控制台中插入 DDL', 'info', 2600); return; }
+    if (ed && monacoReady) insertAtCursor(ddl);
+    else { var t = activeTab(); if (t) t.sql = String(t.sql || '') + ddl; }
+    markDirty();
+    WB.toast('已插入建表 DDL（仅展示文本，不会自动执行）', 'success', 3000);
+  }, function (e) {
+    WB.toast('获取建表 DDL 失败：' + shortErr(errText(e)), 'danger', 4200);
+  });
 }
 
 function toggleCounts() {

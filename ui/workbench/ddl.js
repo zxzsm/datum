@@ -1,16 +1,13 @@
 "use strict";
 
-/* ============ 新建数据库 / 新建表 DDL 表单（实时 SQL 预览 → run_query 执行 → 刷新树） ============ */
-var DDL_TYPES = ['INT', 'BIGINT', 'TINYINT', 'SMALLINT', 'MEDIUMINT', 'VARCHAR', 'CHAR', 'TEXT', 'DATETIME', 'TIMESTAMP', 'DATE', 'DECIMAL', 'JSON'];
-var DDL_INT_TYPES = { TINYINT: 1, SMALLINT: 1, MEDIUMINT: 1, INT: 1, BIGINT: 1 };
-function ddlIsIntType(ty) { return !!DDL_INT_TYPES[String(ty || '').toUpperCase()]; }
+/* ============ 新建数据库 / 新建表 DDL 表单（descriptor 驱动；后端 dry-run 实时预览 → create_database/create_table 执行 → 刷新树） ============ */
 var ddlMask = document.getElementById('ddlMask'), ddlTitle = document.getElementById('ddlTitle');
 var ddlDbForm = document.getElementById('ddlDbForm'), ddlTableForm = document.getElementById('ddlTableForm');
-var ddlDbName = document.getElementById('ddlDbName'), ddlCharset = document.getElementById('ddlCharset'), ddlCollate = document.getElementById('ddlCollate'), ddlDbTarget = document.getElementById('ddlDbTarget');
-var ddlDsName = document.getElementById('ddlDsName'), ddlSchema = document.getElementById('ddlSchema'), ddlTableName = document.getElementById('ddlTableName');
+var ddlDbName = document.getElementById('ddlDbName'), ddlDbNameLabel = document.getElementById('ddlDbNameLabel'), ddlDbFields = document.getElementById('ddlDbFields'), ddlDbTarget = document.getElementById('ddlDbTarget');
+var ddlDsName = document.getElementById('ddlDsName'), ddlSchemaLabel = document.getElementById('ddlSchemaLabel'), ddlSchema = document.getElementById('ddlSchema'), ddlTableName = document.getElementById('ddlTableName');
 var ddlColsBody = document.getElementById('ddlColsBody'), ddlAddCol = document.getElementById('ddlAddCol');
 var ddlPreview = document.getElementById('ddlPreview'), ddlStatus = document.getElementById('ddlStatus'), ddlOk = document.getElementById('ddlOk'), ddlCancel = document.getElementById('ddlCancel');
-var ddl = { mode: null, ctx: null, cols: [], submitting: false, seq: 0 };
+var ddl = { mode: null, ctx: null, kind: '', desc: null, fields: [], fieldCtl: null, cols: [], submitting: false, previewOk: false, previewTimer: 0, previewSeq: 0, seq: 0 };
 
 /* 从树选中节点向上取 dsId / namespace 上下文；无选中则按 activeTab 的 dsId/db，再无上下文才退回 dsList[0] */
 function ddlTreePath(id) {
@@ -36,6 +33,12 @@ function ddlResolveCtx() {
   if (!dsId && tab && tab.dsId) dsId = String(tab.dsId);
   var entry = dsId ? dsEntryById(dsId) : null;
   if (!entry && !dsId) entry = dsList[0] || null;
+  if (!entry && !REAL_MODE) {
+    /* preview only：浏览器预览的演示节点不在 dsList 中，用节点自身的 conn/driverKind 构造临时条目仅供表单渲染 */
+    var pn = dsNodeSel || nsNode;
+    var pkind = pn ? (pn.driverKind || (pn.conn && pn.conn.kind) || '') : '';
+    if (pn && driverOf(pkind)) entry = { id: dsId || String(pn.dsId || pn.id), name: dsNodeSel ? (dsNodeSel.label || dsId) : String(dsId || pn.label || ''), kind: pkind, options: (pn.conn && pn.conn.options) || {} };
+  }
   if (!entry) return null;
   var finalDsId = String(entry.id);
   var dsNode = TREE.filter(function (n) {
@@ -55,88 +58,128 @@ function ddlSchemaList(ctx) {
   return out;
 }
 
-/* ---- SQL 生成 ---- */
-function buildCreateDbSql() {
+/* ---- descriptor 类型/字段读取（不持有方言类型常量） ---- */
+function ddlTypes() {
+  return (ddl.desc && ddl.desc.ddl && Array.isArray(ddl.desc.ddl.types)) ? ddl.desc.ddl.types : [];
+}
+function ddlTypeDef(name) {
+  var ts = ddlTypes();
+  for (var i = 0; i < ts.length; i++) if (ts[i] && ts[i].name === name) return ts[i];
+  return null;
+}
+function ddlNewCol() {
+  var ts = ddlTypes();
+  return { name: '', ty: ts.length ? String(ts[0].name) : '', params: '', nullable: true, pk: false, auto: false, def: '' };
+}
+/* 结构化 spec：字段名与 §2.5-C 一致；默认值为字面值（输入原文，留空不发送；后端负责校验/编码） */
+function ddlDatabaseSpec() {
   var name = String(ddlDbName.value || '').trim();
-  if (!name) return { error: '请输入数据库名' };
-  if (name.indexOf(';') >= 0) return { error: '数据库名不能包含分号' }; /* run_query 按 ; 朴素切分，任何拼入 DDL 的字段都不允许分号 */
-  if (name.length > 64) return { error: '数据库名不能超过 64 个字符' };
-  var cs = String(ddlCharset.value || 'utf8mb4');
-  if (['utf8mb4', 'utf8', 'latin1'].indexOf(cs) < 0) cs = 'utf8mb4';
-  var collate = String(ddlCollate.value || '').trim();
-  if (collate.indexOf(';') >= 0) return { error: '排序规则不能包含分号' };
-  if (collate && !/^[A-Za-z0-9_]+$/.test(collate)) return { error: '排序规则只能包含字母、数字和下划线' };
-  return { sql: 'CREATE DATABASE ' + escId(name) + ' DEFAULT CHARACTER SET ' + cs + (collate ? ' COLLATE ' + collate : '') + ';' };
+  if (!name) return { empty: true };
+  var vals = readFields(ddl.fields, ddl.fieldCtl);
+  var spec = { name: name };
+  Object.keys(vals).forEach(function (k) {
+    if (k === 'name') return;
+    var v = vals[k];
+    if (v !== '' && v !== null && v !== undefined) spec[k] = v;
+  });
+  return { spec: spec };
 }
-function ddlNewCol() { return { name: '', ty: 'INT', params: '', nullable: true, pk: false, auto: false, def: '' }; }
-function buildCreateTableSql() {
-  var schema = String(ddlSchema.value || '');
+function ddlTableSpec() {
+  var ns = String(ddlSchema.value || '').trim();
   var table = String(ddlTableName.value || '').trim();
-  if (!schema) return { error: '请选择目标库' };
-  if (schema.indexOf(';') >= 0) return { error: '目标库名不能包含分号' };
-  if (!table) return { error: '请输入表名' };
-  if (table.indexOf(';') >= 0) return { error: '表名不能包含分号' };
-  if (table.length > 64) return { error: '表名不能超过 64 个字符' };
-  if (!ddl.cols.length) return { error: '至少需要定义 1 列' };
-  var defs = [], pkCols = [], seen = Object.create(null); /* 列名查重不受 Object.prototype 键影响（如 toString/__proto__） */
-  for (var i = 0; i < ddl.cols.length; i++) {
-    var c = ddl.cols[i];
+  if (!table) return { empty: true };
+  var columns = [], pk = [];
+  ddl.cols.forEach(function (c) {
     var name = String(c.name || '').trim();
-    var label = '第 ' + (i + 1) + ' 列';
-    if (!name) return { error: label + '：请输入列名' };
-    if (name.indexOf(';') >= 0) return { error: label + '：列名不能包含分号' };
-    if (name.length > 64) return { error: label + '：列名不能超过 64 个字符' };
-    var key = name.toLowerCase();
-    if (seen[key]) return { error: '列名重复：' + name };
-    seen[key] = 1;
-    var ty = String(c.ty || '').toUpperCase();
-    if (DDL_TYPES.indexOf(ty) < 0) return { error: label + '：请选择数据类型' };
-    var params = String(c.params || '').trim();
-    if (params.indexOf(';') >= 0) return { error: label + '：长度/参数不能包含分号' };
-    if (params && !/^[0-9]+(?:\s*,\s*[0-9]+)*$/.test(params)) return { error: label + '：长度/参数只能包含数字、逗号和空白（如 100 或 10,2）' };
+    var col = { name: name, ty: String(c.ty || '') };
+    var params = String(c.params || '').replace(/\s+/g, '');
+    if (params) col.params = params;
+    col.autoIncrement = !!c.auto;
+    col.notNull = !!(!c.nullable || c.pk || c.auto);
     var def = String(c.def || '').trim();
-    if (def.indexOf(';') >= 0) return { error: label + '：默认值不能包含分号' };
-    if (c.auto && !c.pk) return { error: label + '：自增列必须同时设为主键' };
-    if (c.auto && !ddlIsIntType(ty)) return { error: label + '：仅整数类型可设自增' };
-    if (c.auto && def) return { error: label + '：自增列不能设置默认值' };
-    var line = escId(name) + ' ' + ty + (params ? '(' + params.replace(/\s+/g, '') + ')' : '') + ((c.nullable && !c.pk && !c.auto) ? ' NULL' : ' NOT NULL');
-    if (def) line += ' DEFAULT ' + def;
-    if (c.auto) line += ' AUTO_INCREMENT';
-    defs.push('  ' + line);
-    if (c.pk) pkCols.push(escId(name));
-  }
-  if (pkCols.length) defs.push('  PRIMARY KEY (' + pkCols.join(', ') + ')');
-  return { sql: 'CREATE TABLE ' + escId(schema) + '.' + escId(table) + ' (\n' + defs.join(',\n') + '\n) ENGINE=InnoDB;' };
+    if (def) col.default = def;
+    columns.push(col);
+    if (c.pk) pk.push(name);
+  });
+  var spec = { ns: ns, table: table, columns: columns };
+  if (pk.length) spec.primaryKey = pk;
+  return { spec: spec };
 }
-function ddlCurrentSql() { return ddl.mode === 'database' ? buildCreateDbSql() : buildCreateTableSql(); }
-function updateDdlPreview() {
-  if (!ddlPreview) return;
-  var r = ddlCurrentSql();
-  ddlPreview.value = r.sql || ('-- 无法生成 SQL：' + r.error);
+function ddlCurrentSpec() { return ddl.mode === 'database' ? ddlDatabaseSpec() : ddlTableSpec(); }
+
+function ddlSyncButtons() {
+  ddlOk.disabled = !!ddl.submitting || !ddl.previewOk;
+  ddlCancel.disabled = false;
+  ddlAddCol.disabled = !!ddl.submitting;
+  ddlOk.textContent = ddl.submitting ? '执行中…' : '确定';
 }
 function ddlClearErr() { if (ddlStatus.classList.contains('err')) { ddlStatus.className = 'fm-status'; ddlStatus.textContent = ''; } }
-function ddlSetBusy(busy) {
-  /* 提交中仅禁用确定（防重复）与添加列；取消保持可用，Esc/遮罩同样允许关闭 */
-  ddlOk.disabled = !!busy; ddlCancel.disabled = false; ddlAddCol.disabled = !!busy;
-  ddlOk.textContent = busy ? '执行中…' : '确定';
+function ddlCancelPreview() {
+  if (ddl.previewTimer) { clearTimeout(ddl.previewTimer); ddl.previewTimer = 0; }
+  ddl.previewSeq++;
+}
+/* 防抖：后端 create_database/create_table(dryRun=true) 生成/校验 SQL；只接受最新响应 */
+function scheduleDdlPreview() {
+  if (!ddl.mode || ddl.submitting) return;
+  ddlCancelPreview();
+  var seq = ddl.previewSeq;
+  ddl.previewOk = false;
+  ddlSyncButtons();
+  if (!REAL_MODE) {
+    /* preview only：浏览器预览不调用后端 DDL 命令 */
+    ddlPreview.value = '-- preview only：浏览器预览由桌面端后端校验并生成 DDL 预览';
+    ddlStatus.className = 'fm-status'; ddlStatus.textContent = '';
+    return;
+  }
+  var built = ddlCurrentSpec();
+  if (built.empty) { ddlPreview.value = ''; ddlStatus.className = 'fm-status'; ddlStatus.textContent = ''; return; }
+  if (built.error) { ddlPreview.value = ''; ddlStatus.className = 'fm-status err'; ddlStatus.textContent = built.error; return; }
+  ddlPreview.value = '-- 正在请求后端校验并生成 SQL 预览…';
+  ddlStatus.className = 'fm-status'; ddlStatus.textContent = '正在校验并生成 SQL 预览…';
+  var mode = ddl.mode, ctx = ddl.ctx;
+  ddl.previewTimer = setTimeout(function () {
+    ddl.previewTimer = 0;
+    if (seq !== ddl.previewSeq || ddl.mode !== mode || ddl.ctx !== ctx || ddl.submitting) return;
+    var cur = ddlCurrentSpec();
+    if (!cur.spec) return;
+    var conn = connOfEntry(ctx.entry);
+    var p = mode === 'database' ? api.createDatabase(conn, cur.spec, true) : api.createTable(conn, cur.spec, true);
+    p.then(function (res) {
+      if (seq !== ddl.previewSeq || ddl.mode !== mode || ddl.ctx !== ctx) return;
+      var sql = res && typeof res.sql === 'string' ? res.sql : '';
+      if (!sql) { ddlPreview.value = ''; ddl.previewOk = false; ddlSyncButtons(); ddlStatus.className = 'fm-status err'; ddlStatus.textContent = '预览失败：后端未返回 SQL'; return; }
+      ddlPreview.value = sql;
+      ddl.previewOk = true;
+      ddlSyncButtons();
+      ddlStatus.className = 'fm-status ok'; ddlStatus.textContent = 'SQL 预览已由后端 dry-run 校验生成（尚未执行）';
+    }, function (e) {
+      if (seq !== ddl.previewSeq || ddl.mode !== mode || ddl.ctx !== ctx) return;
+      ddlPreview.value = ''; ddl.previewOk = false; ddlSyncButtons();
+      ddlStatus.className = 'fm-status err'; ddlStatus.textContent = '预览失败：' + errText(e);
+    });
+  }, 250);
 }
 
-/* ---- 列定义表格（新建表） ---- */
-function ddlTypeOptions(cur) { return DDL_TYPES.map(function (t) { return '<option value="' + t + '"' + (t === cur ? ' selected' : '') + '>' + t + '</option>'; }).join(''); }
+/* ---- 列定义表格（新建表）：类型/参数/自增/占位符来自 descriptor.ddl.types ---- */
 function renderDdlCols() {
+  if (!ddlColsBody) return;
+  var types = ddlTypes();
   ddlColsBody.innerHTML = ddl.cols.map(function (c, i) {
-    var isInt = ddlIsIntType(c.ty);
+    var td = ddlTypeDef(c.ty);
+    var isAutoType = !!(td && td.autoIncrement);
     var nullDisabled = c.pk || c.auto;
-    var autoDisabled = !(isInt && c.pk);
-    var ph = c.ty === 'DECIMAL' ? '如 10,2' : ((c.ty === 'VARCHAR' || c.ty === 'CHAR') ? '如 100' : '可选');
+    var autoDisabled = !(isAutoType && c.pk);
+    var pnone = !!(td && td.params === 'none');
+    var ph = pnone ? '—' : ((td && td.placeholder) ? String(td.placeholder) : (td && td.params === 'required' ? '必填' : '可选'));
+    var opts = types.map(function (t) { var name = String(t.name); return '<option value="' + esc(name) + '"' + (name === c.ty ? ' selected' : '') + '>' + esc(name) + '</option>'; }).join('');
     return '<tr>' +
       '<td><input class="ddl-in" type="text" data-col-i="' + i + '" data-k="name" value="' + esc(c.name) + '" placeholder="列名" spellcheck="false" autocomplete="off" aria-label="第 ' + (i + 1) + ' 列 列名"></td>' +
-      '<td><select class="ddl-sel" data-col-i="' + i + '" data-k="ty" aria-label="第 ' + (i + 1) + ' 列 类型">' + ddlTypeOptions(c.ty) + '</select></td>' +
-      '<td><input class="ddl-in ddl-in--params" type="text" data-col-i="' + i + '" data-k="params" value="' + esc(c.params) + '" placeholder="' + ph + '" spellcheck="false" autocomplete="off" aria-label="第 ' + (i + 1) + ' 列 长度或参数"></td>' +
+      '<td><select class="ddl-sel" data-col-i="' + i + '" data-k="ty" aria-label="第 ' + (i + 1) + ' 列 类型">' + opts + '</select></td>' +
+      '<td><input class="ddl-in ddl-in--params" type="text" data-col-i="' + i + '" data-k="params" value="' + esc(c.params) + '" placeholder="' + esc(ph) + '" spellcheck="false" autocomplete="off" aria-label="第 ' + (i + 1) + ' 列 长度或参数"' + (pnone ? ' disabled' : '') + '></td>' +
       '<td class="ddl-c"><input type="checkbox" data-col-i="' + i + '" data-k="nullable"' + (c.nullable && !nullDisabled ? ' checked' : '') + (nullDisabled ? ' disabled' : '') + ' title="允许 NULL（主键/自增列必须 NOT NULL）" aria-label="第 ' + (i + 1) + ' 列 允许 NULL"></td>' +
       '<td class="ddl-c"><input type="checkbox" data-col-i="' + i + '" data-k="pk"' + (c.pk ? ' checked' : '') + ' title="主键（可多列组合）" aria-label="第 ' + (i + 1) + ' 列 主键"></td>' +
-      '<td class="ddl-c"><input type="checkbox" data-col-i="' + i + '" data-k="auto"' + (c.auto ? ' checked' : '') + (autoDisabled ? ' disabled' : '') + ' title="自增（仅整数类型且为主键时可用）" aria-label="第 ' + (i + 1) + ' 列 自增"></td>' +
-      '<td><input class="ddl-in ddl-in--def" type="text" data-col-i="' + i + '" data-k="def" value="' + esc(c.def) + '" placeholder="如 0、&#39;x&#39;、CURRENT_TIMESTAMP" spellcheck="false" autocomplete="off" aria-label="第 ' + (i + 1) + ' 列 默认值"></td>' +
+      '<td class="ddl-c"><input type="checkbox" data-col-i="' + i + '" data-k="auto"' + (c.auto ? ' checked' : '') + (autoDisabled ? ' disabled' : '') + ' title="仅 descriptor 声明支持自增的整数类型且为主键时可用" aria-label="第 ' + (i + 1) + ' 列 自增"></td>' +
+      '<td><input class="ddl-in ddl-in--def" type="text" data-col-i="' + i + '" data-k="def" value="' + esc(c.def) + '" placeholder="如 0、x、CURRENT_TIMESTAMP（字面值）" spellcheck="false" autocomplete="off" aria-label="第 ' + (i + 1) + ' 列 默认值"></td>' +
       '<td class="ddl-c"><button class="wb-tbtn ddl-delcol" type="button" data-del-col="' + i + '" title="删除该列" aria-label="删除第 ' + (i + 1) + ' 列"' + (ddl.cols.length <= 1 ? ' disabled' : '') + '>×</button></td>' +
       '</tr>';
   }).join('');
@@ -148,18 +191,23 @@ function ddlOpen(mode) {
   if (!ctx) { WB.toast('尚无数据源，请先新建数据源（左上角 ＋ → 数据源）', 'warning', 3200); return; }
   var kind = entryKind(ctx.entry);
   if (!requireCap(kind, mode === 'database' ? 'alter.createDatabase' : 'alter.createTable', mode === 'database' ? '新建数据库' : '新建表')) return;
-  var desc = driverOf(kind);
+  var desc = driverOf(kind) || {};
   var schemas = mode === 'table' ? ddlSchemaList(ctx) : [];
   if (mode === 'table' && !schemas.length) { WB.toast('该数据源尚未加载数据库列表，请先刷新数据源', 'warning', 3200); return; }
-  ddl.mode = mode; ddl.ctx = ctx; ddl.submitting = false; ddl.seq++;
+  ddlCancelPreview();
+  ddl.mode = mode; ddl.ctx = ctx; ddl.kind = kind; ddl.desc = desc; ddl.submitting = false; ddl.previewOk = false; ddl.seq++;
+  var nsLabel = (desc && desc.namespaceLabel) ? String(desc.namespaceLabel) : '数据库';
   ddlDbForm.hidden = mode !== 'database'; ddlTableForm.hidden = mode !== 'table';
   var modal = ddlMask.querySelector('.wb-modal');
   if (modal) modal.classList.toggle('wb-modal--db', mode === 'database');
-  ddlTitle.textContent = mode === 'database' ? '新建数据库' : '新建表';
+  ddlTitle.textContent = mode === 'database' ? ('新建' + nsLabel) : '新建表';
+  if (ddlDbNameLabel) ddlDbNameLabel.textContent = nsLabel + '名';
+  if (ddlSchemaLabel) ddlSchemaLabel.textContent = '目标' + nsLabel;
   ddlStatus.className = 'fm-status'; ddlStatus.textContent = '';
-  ddlSetBusy(false);
   if (mode === 'database') {
-    ddlDbName.value = ''; ddlCharset.value = 'utf8mb4'; ddlCollate.value = '';
+    ddlDbName.value = '';
+    ddl.fields = (desc.ddl && Array.isArray(desc.ddl.databaseFields)) ? desc.ddl.databaseFields : [];
+    ddl.fieldCtl = renderFields(ddlDbFields, ddl.fields, defaultsOf(ddl.fields), 'ddlDbF_');
     ddlDbTarget.textContent = '数据源：' + ctx.entry.name + (desc ? '（' + desc.label + '）' : '');
   } else {
     ddlSchema.innerHTML = schemas.map(function (s) { return '<option value="' + esc(s) + '">' + esc(s) + '</option>'; }).join('');
@@ -170,7 +218,8 @@ function ddlOpen(mode) {
     ddl.cols = [ddlNewCol()];
     renderDdlCols();
   }
-  updateDdlPreview();
+  ddlSyncButtons();
+  scheduleDdlPreview();
   ddlMask.classList.add('is-open');
   var first = mode === 'database' ? ddlDbName : ddlTableName;
   try { first.focus(); } catch (x) { /* ignore */ }
@@ -178,36 +227,46 @@ function ddlOpen(mode) {
 function closeDdlDialog() {
   if (!ddlMask || !ddlMask.classList.contains('is-open')) return;
   /* 提交中也允许关闭：seq++ 让在途回调过期（不更新模态状态、不刷新树、不弹过期错误/成功 toast），并复位忙态 */
-  ddl.seq++; ddl.mode = null; ddl.ctx = null;
-  ddl.submitting = false; ddlSetBusy(false);
-  ddlStatus.className = 'fm-status'; ddlStatus.textContent = ''; /* 清掉「正在创建…」等在途状态 */
+  ddl.seq++; ddlCancelPreview(); ddl.mode = null; ddl.ctx = null; ddl.desc = null; ddl.fields = []; ddl.fieldCtl = null;
+  ddl.submitting = false; ddl.previewOk = false; ddlSyncButtons();
+  ddlStatus.className = 'fm-status'; ddlStatus.textContent = '';
   ddlMask.classList.remove('is-open');
 }
 
-/* ---- 执行：run_query（defaultDb 新建库为空串、新建表为目标库） ---- */
+/* ---- 执行：create_database / create_table（dryRun=false；与预览同一结构化 spec） ---- */
 function ddlSubmit() {
   if (ddl.submitting || !ddl.mode) return;
+  if (!REAL_MODE) {
+    ddlStatus.className = 'fm-status err';
+    ddlStatus.textContent = '当前为浏览器预览，DDL 需要桌面端连接数据库执行';
+    return;
+  }
   var isDb = ddl.mode === 'database';
-  var built = ddlCurrentSql();
-  if (built.error) { ddlStatus.className = 'fm-status err'; ddlStatus.textContent = built.error; return; }
-  var ctx = ddl.ctx, sql = built.sql, seq = ddl.seq;
-  var schemaVal = isDb ? '' : String(ddlSchema.value || '');
-  var targetName = isDb ? String(ddlDbName.value || '').trim() : String(ddlTableName.value || '').trim();
-  if (!TAURI) { ddlStatus.className = 'fm-status err'; ddlStatus.textContent = '当前为浏览器预览，DDL 需要桌面端连接数据库执行'; return; }
-  ddl.submitting = true; ddlSetBusy(true);
-  ddlStatus.className = 'fm-status'; ddlStatus.textContent = isDb ? '正在创建数据库…' : '正在创建表…';
-  api.runQuery(connOfEntry(ctx.entry), sql, schemaVal).then(function () {
+  var built = ddlCurrentSpec();
+  if (built.empty || !built.spec) { if (built.error) { ddlStatus.className = 'fm-status err'; ddlStatus.textContent = built.error; } return; }
+  if (!ddl.previewOk) { ddlStatus.className = 'fm-status err'; ddlStatus.textContent = '请等待 SQL 预览校验通过后再确定'; return; }
+  if (ddl.previewTimer) { clearTimeout(ddl.previewTimer); ddl.previewTimer = 0; }
+  ddlCancelPreview();
+  var ctx = ddl.ctx, spec = built.spec, seq = ddl.seq;
+  var nsLabel = (ddl.desc && ddl.desc.namespaceLabel) ? String(ddl.desc.namespaceLabel) : '数据库';
+  var targetName = isDb ? spec.name : spec.table;
+  var schemaVal = isDb ? '' : spec.ns;
+  ddl.submitting = true; ddl.previewOk = false; ddlSyncButtons();
+  ddlStatus.className = 'fm-status'; ddlStatus.textContent = isDb ? '正在创建…' : '正在创建表…';
+  var conn = connOfEntry(ctx.entry);
+  var p = isDb ? api.createDatabase(conn, spec, false) : api.createTable(conn, spec, false);
+  p.then(function () {
     if (seq !== ddl.seq) return;
-    ddl.submitting = false; ddlSetBusy(false); ddl.seq++;
-    ddl.mode = null; ddl.ctx = null;
+    ddl.submitting = false; ddl.seq++; ddl.mode = null; ddl.ctx = null; ddl.desc = null;
+    ddlSyncButtons();
     ddlMask.classList.remove('is-open');
-    WB.toast(isDb ? ('已创建数据库 ' + targetName) : ('已创建表 ' + schemaVal + '.' + targetName), 'success', 3000);
+    WB.toast(isDb ? ('已创建' + nsLabel + ' ' + targetName) : ('已创建表 ' + schemaVal + '.' + targetName), 'success', 3000);
     if (isDb) ddlRefreshAfterDb(ctx); else ddlRefreshAfterTable(ctx, schemaVal);
   }, function (e) {
     if (seq !== ddl.seq) return;
-    ddl.submitting = false; ddlSetBusy(false);
+    ddl.submitting = false; ddl.previewOk = true; ddlSyncButtons();
     ddlStatus.className = 'fm-status err';
-    ddlStatus.textContent = (isDb ? '创建数据库失败：' : '创建表失败：') + errText(e);
+    ddlStatus.textContent = (isDb ? '创建失败：' : '创建表失败：') + errText(e);
   });
 }
 
@@ -216,7 +275,7 @@ function ddlRefreshAfterDb(ctx) {
   var node = ctx.dsNode || TREE.filter(function (n) { return n.kind === 'ds' && (String(n.dsId) === String(ctx.entry.id) || String(n.id) === 'rds-' + ctx.entry.id); })[0];
   if (!node || String(node.id).indexOf('rds-') !== 0) {
     if (REAL_MODE) { bootReal(); WB.toast('正在重新加载数据源树…', 'info', 2600); }
-    else WB.toast('数据库已创建，请手动刷新左侧数据库树', 'info', 2800);
+    else WB.toast('创建完成，请手动刷新左侧数据库树', 'info', 2800);
     return;
   }
   state.expanded.add(node.id);
@@ -238,11 +297,15 @@ function ddlRefreshAfterTable(ctx, schema) {
 /* ---- 事件绑定 ---- */
 if (ddlMask) {
   if (ddlDbForm) ddlDbForm.classList.add('ddl-form');
-  [ddlDbName, ddlCharset, ddlCollate, ddlSchema, ddlTableName].forEach(function (el) {
+  [ddlDbName, ddlSchema, ddlTableName].forEach(function (el) {
     if (!el) return;
-    el.addEventListener('input', function () { ddlClearErr(); updateDdlPreview(); });
-    el.addEventListener('change', function () { ddlClearErr(); updateDdlPreview(); });
+    el.addEventListener('input', function () { ddlClearErr(); scheduleDdlPreview(); });
+    el.addEventListener('change', function () { ddlClearErr(); scheduleDdlPreview(); });
   });
+  if (ddlDbFields) {
+    ddlDbFields.addEventListener('input', function () { ddlClearErr(); scheduleDdlPreview(); });
+    ddlDbFields.addEventListener('change', function () { ddlClearErr(); scheduleDdlPreview(); });
+  }
   ddlColsBody.addEventListener('input', function (e) {
     var el = e.target;
     if (!el || el.dataset.colI === undefined || el.tagName === 'SELECT' || el.type === 'checkbox') return;
@@ -250,7 +313,7 @@ if (ddlMask) {
     if (!c) return;
     var k = el.dataset.k;
     if (k === 'name') c.name = el.value; else if (k === 'params') c.params = el.value; else if (k === 'def') c.def = el.value;
-    ddlClearErr(); updateDdlPreview();
+    ddlClearErr(); scheduleDdlPreview();
   });
   ddlColsBody.addEventListener('change', function (e) {
     var el = e.target;
@@ -261,26 +324,26 @@ if (ddlMask) {
     var k = el.dataset.k;
     if (el.tagName === 'SELECT') {
       c[k] = el.value;
-      if (k === 'ty' && c.auto && !ddlIsIntType(c.ty)) c.auto = false;
+      if (k === 'ty') { var td = ddlTypeDef(c.ty); if (c.auto && !(td && td.autoIncrement)) c.auto = false; }
     } else if (el.type === 'checkbox') {
       c[k] = el.checked;
       if (k === 'pk') { if (c.pk) c.nullable = false; else c.auto = false; }
       else if (k === 'auto') { if (c.auto) c.nullable = false; }
       else if (k === 'nullable') { if (c.pk || c.auto) c.nullable = false; }
     }
-    ddlClearErr(); renderDdlCols(); updateDdlPreview();
+    ddlClearErr(); renderDdlCols(); scheduleDdlPreview();
   });
   ddlColsBody.addEventListener('click', function (e) {
     var b = e.target.closest('[data-del-col]');
     if (!b || b.disabled || ddl.submitting) return;
     if (ddl.cols.length <= 1) return;
     ddl.cols.splice(Number(b.dataset.delCol), 1);
-    ddlClearErr(); renderDdlCols(); updateDdlPreview();
+    ddlClearErr(); renderDdlCols(); scheduleDdlPreview();
   });
   ddlAddCol.addEventListener('click', function () {
     if (ddl.submitting) return;
     ddl.cols.push(ddlNewCol());
-    ddlClearErr(); renderDdlCols(); updateDdlPreview();
+    ddlClearErr(); renderDdlCols(); scheduleDdlPreview();
     var el = ddlColsBody.querySelector('[data-col-i="' + (ddl.cols.length - 1) + '"][data-k="name"]');
     if (el) { try { el.focus(); } catch (x) { /* ignore */ } }
   });

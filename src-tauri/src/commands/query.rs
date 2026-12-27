@@ -40,6 +40,23 @@ pub(crate) async fn run_readonly_query(
     service::query::run_readonly(&spec, args.binding(), &sql, &state).await
 }
 
+/// 执行计划：独立短会话（不触碰手动事务）；顶层 defaultDb 作 binding；能力 query.explain 预检
+#[tauri::command]
+pub(crate) async fn explain_query(
+    kind: Option<String>,
+    options: Option<serde_json::Value>,
+    host: Option<String>,
+    port: Option<u16>,
+    user: Option<String>,
+    password: Option<String>,
+    default_db: Option<String>,
+    sql: String,
+) -> Result<StmtResult, AppError> {
+    let args = ConnArgs::new(kind, options, host, port, user, password, default_db);
+    let spec = args.resolve()?;
+    service::query::explain(&spec, args.binding(), &sql).await
+}
+
 #[tauri::command]
 pub(crate) async fn cancel_query(
     host: Option<String>,
