@@ -9,7 +9,9 @@ use crate::dto::{
 use crate::error::AppError;
 
 mod mysql;
+mod postgres;
 pub(crate) use mysql::{MySqlDriver, MySqlSession};
+pub(crate) use postgres::{PgDriver, PgSession};
 #[cfg(test)]
 pub(crate) use mysql::test_cancel_handle;
 
@@ -18,6 +20,7 @@ macro_rules! forward_async {
     ($self:ident, $method:ident ( $($arg:expr),* )) => {
         match $self {
             Self::MySql(x) => x.$method($($arg),*).await,
+            Self::Postgres(x) => x.$method($($arg),*).await,
         }
     };
 }
@@ -146,12 +149,14 @@ pub(crate) trait ExportJob: Send {
 #[derive(Clone)]
 pub(crate) enum DriverHandle {
     MySql(MySqlDriver),
+    Postgres(PgDriver),
 }
 
 impl DriverHandle {
     pub(crate) fn descriptor(&self) -> DriverDescriptor {
         match self {
             Self::MySql(x) => x.descriptor(),
+            Self::Postgres(x) => x.descriptor(),
         }
     }
 
@@ -161,6 +166,7 @@ impl DriverHandle {
     ) -> Result<serde_json::Value, AppError> {
         match self {
             Self::MySql(x) => x.normalize_options(raw),
+            Self::Postgres(x) => x.normalize_options(raw),
         }
     }
 
@@ -175,30 +181,35 @@ impl DriverHandle {
     pub(crate) fn split_script(&self, sql: &str) -> Result<Vec<StmtSpan>, AppError> {
         match self {
             Self::MySql(x) => x.split_script(sql),
+            Self::Postgres(x) => x.split_script(sql),
         }
     }
 
     pub(crate) fn check_stmt(&self, stmt: &str, mode: StmtMode) -> StmtVerdict {
         match self {
             Self::MySql(x) => x.check_stmt(stmt, mode),
+            Self::Postgres(x) => x.check_stmt(stmt, mode),
         }
     }
 
     pub(crate) fn keyword(&self, stmt: &str) -> String {
         match self {
             Self::MySql(x) => x.keyword(stmt),
+            Self::Postgres(x) => x.keyword(stmt),
         }
     }
 
     pub(crate) fn quote_identifier(&self, parts: &[String]) -> Result<String, AppError> {
         match self {
             Self::MySql(x) => x.quote_identifier(parts),
+            Self::Postgres(x) => x.quote_identifier(parts),
         }
     }
 
     pub(crate) fn encode_sql_insert(&self, req: &InsertScriptReq) -> Result<String, AppError> {
         match self {
             Self::MySql(x) => x.encode_sql_insert(req),
+            Self::Postgres(x) => x.encode_sql_insert(req),
         }
     }
 }
@@ -206,6 +217,7 @@ impl DriverHandle {
 #[derive(Clone)]
 pub(crate) enum SessionHandle {
     MySql(MySqlSession),
+    Postgres(PgSession),
 }
 
 impl SessionHandle {
@@ -291,6 +303,7 @@ impl SessionHandle {
 #[derive(Clone)]
 pub(crate) enum CancelHandle {
     MySql(mysql::MySqlCanceller),
+    Postgres(postgres::PgCanceller),
 }
 
 impl CancelHandle {
@@ -301,6 +314,7 @@ impl CancelHandle {
 
 pub(crate) enum ExportHandle {
     MySql(mysql::MySqlExportJob),
+    Postgres(postgres::PgExportJob),
 }
 
 impl ExportHandle {

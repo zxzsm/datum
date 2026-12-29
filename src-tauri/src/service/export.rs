@@ -161,8 +161,8 @@ mod tests {
             encode_sql_insert("mysql", &req).unwrap(),
             "INSERT INTO \x60d\x60.\x60t\x60 (\x60a\x60) VALUES (1);\n"
         );
-        let e = encode_sql_insert("postgres", &req).unwrap_err();
+        let e = encode_sql_insert("oracle", &req).unwrap_err();
         assert!(matches!(e, AppError::InvalidInput(_)));
-        assert!(e.user_message().contains("postgres"));
+        assert!(e.user_message().contains("oracle"));
     }
 }
