@@ -89,7 +89,7 @@ npm run build      # 发布构建（bundle.active=false，产物为未打包 exe
 ## 已知限制
 
 - **支持的数据库**：MySQL 5.7（本项目在 5.7.39 上验证）与 PostgreSQL 16（16.15 / 16.8 验证）；其它数据库（SQLite、SQL Server 等）未支持。各驱动能力以 `list_drivers` 描述符为准：前端按能力隐藏/禁用入口，后端对未声明能力返回统一 `Unsupported`，不会产生副作用。
-- **Phase 2 验证范围**：PostgreSQL 完整写路径（新建数据源、建/删 `datum_it_*` schema、建表、插入/编辑、事务回滚、取消、ALTER、全表导出、筛选排序）在隔离便携 PostgreSQL 16.8（`localhost:55432`，独立 schema 测试后已清理）实测通过；外部 PostgreSQL 16.15（`localhost:9095`）完成只读冒烟（连接/测试连接、`list_drivers` 描述符、schema 列表、SELECT/类型解码、只读模式、EXPLAIN/ANALYZE 拒绝、引用/切分与 SQL INSERT 编码等）。外部 9095 的写入型操作被测试工具自动审查拒绝、未执行，留待独立验证（V2-pg）在获准环境覆盖。
+- **Phase 2 验证范围**：PostgreSQL 完整写路径（新建数据源、建/删 `datum_it_*` schema、建表、插入/编辑、事务回滚、取消、ALTER、全表导出、筛选排序）在隔离便携 PostgreSQL 16.8（`localhost:55432`，独立 schema 测试后已清理）实测通过；外部 PostgreSQL 16.15（`localhost:9095`）完成只读冒烟（连接/测试连接、`list_drivers` 描述符、schema 列表、SELECT/类型解码、只读模式、EXPLAIN/ANALYZE 拒绝、引用/切分与 SQL INSERT 编码等）。外部 9095 的写入型操作被测试工具自动审查拒绝、未执行，本轮未验证外部实例的写入路径。
 - **行数上限**：控制台每条语句最多返回 500 行（超出截断）；表数据单页最多 500 行；列筛选值最多 200 个。
 - **全表导出**：后端按 `LIMIT/OFFSET` 分批（前端每批 1000 行），前端在内存中聚合整表文本后一次下载，无中途取消；建议用于常规规模表，百万行级大表谨慎使用。视图与无主键表必须显式 `ORDER BY`，后端不校验其唯一性；依赖数据库只读事务快照（MySQL InnoDB / PostgreSQL `REPEATABLE READ READ ONLY`）。导出为空表时 CSV 仅表头、JSON 为 `[]`、SQL 为空文件。
 - **SQL INSERT 导出转义**：由后端 `encode_sql_insert` 按列的 `ValueKind` 生成完整脚本（不依赖活动连接）。MySQL：字符串字面量固定按默认反斜杠规则转义（`\\`、`\0`、`\n`、`\r`、`\Z`、单引号双写），导入启用 `NO_BACKSLASH_ESCAPES` 的会话前请关闭该 sql_mode 或改用 CSV / JSON；PostgreSQL：按 `standard_conforming_strings=on`（默认）约定，单引号双写、反斜杠原样保留，含 NUL 的文本拒绝生成，导入前请保持 `standard_conforming_strings=on`。
@@ -99,7 +99,7 @@ npm run build      # 发布构建（bundle.active=false，产物为未打包 exe
 - **改表范围**：仅支持列级 ADD / DROP / MODIFY，不支持索引、外键、主键、唯一约束、分区等；类型受白名单限制；生成列仅可改名；自增列不可改可空/默认值。MySQL SQL 预览只做静态校验，权限、索引限制等由 MySQL 在执行时判定；PostgreSQL 多语句 ALTER 由驱动内部单事务执行，失败回滚并保留数据库原文。
 - **表数据编辑**：仅带非二进制主键的基表可编辑；未提交修改只保存在前端内存，不随会话恢复；有未提交修改时阻止刷新/翻页/排序/筛选/导出/改表。
 - **会话恢复**：最多保存包含激活页签的 24 个页签；不保存密码、行数据、未提交修改、查询结果与手动事务；表结构变化后旧查询条件可能失效。
-- **控制台结果显示**：查询结果的 BIGINT 以 JSON 数字返回，超过 `2^53-1` 可能丢精度；VARBINARY 等二进制以有损文本显示。需要精确值/二进制时请使用表数据页签或全表导出。
+- **控制台结果显示**：查询结果的 BIGINT / BIGINT UNSIGNED 以精确十进制字符串返回（与表页/导出相同，不再受 JS `2^53-1` 精度限制），NULL 保持 `null`；VARBINARY 等二进制仍以有损文本显示。需要精确二进制值时请使用表数据页签或全表导出。
 - **平台**：仅在 Windows + WebView2 验证，其它平台未测试。
 
 ## 目录结构

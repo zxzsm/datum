@@ -1,9 +1,9 @@
 use sqlx::mysql::MySqlPool;
 use sqlx::{Column, Executor, Row, TypeInfo};
 
-use crate::dto::StmtResult;
+use crate::dto::{StmtCol, StmtResult};
 use crate::error::AppError;
-use super::codec::{cell_json, stmt_col};
+use super::codec::{bigint_strings, cell_json, stmt_col};
 use super::lexer::is_query_stmt;
 
 pub(crate) async fn ping(pool: &MySqlPool) -> Result<(), AppError> {
@@ -66,6 +66,11 @@ pub(crate) async fn begin_snapshot(pool: &MySqlPool) -> Result<(), AppError> {
     Ok(())
 }
 
+/// SELECT 结果收尾：BIGINT/BIGINT UNSIGNED 统一转精确十进制字符串（与表页/导出共用 bigint_strings）
+fn finalize_select(cols: &[StmtCol], rows: &mut [Vec<serde_json::Value>]) {
+    bigint_strings(cols, rows);
+}
+
 /// 单条语句执行：按首词分流结果集（raw_sql 文本协议）或 DML（affected）；
 /// row_cap 为共享层传入的行数上限；0 行结果用 describe 探测列定义，失败退回空列。
 pub(crate) async fn exec(pool: &MySqlPool, sql: &str, row_cap: usize) -> Result<StmtResult, AppError> {
@@ -105,6 +110,7 @@ pub(crate) async fn exec(pool: &MySqlPool, sql: &str, row_cap: usize) -> Result<
                 );
             }
         }
+        finalize_select(&cols, &mut out);
         Ok(StmtResult {
             kind: "select",
             columns: cols,
@@ -126,5 +132,39 @@ pub(crate) async fn exec(pool: &MySqlPool, sql: &str, row_cap: usize) -> Result<
             truncated: false,
             ms: 0,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    #[test]
+    fn finalize_select_converts_bigint_and_keeps_null_and_other_kinds() {
+        let cols = vec![
+            stmt_col("a", "BIGINT"),
+            stmt_col("b", "INT"),
+            stmt_col("c", "BIGINT UNSIGNED"),
+            stmt_col("d", "DECIMAL"),
+            stmt_col("e", "VARCHAR"),
+        ];
+        let mut rows = vec![
+            vec![
+                json!(9223372036854775807i64),
+                json!(42),
+                json!(18446744073709551615u64),
+                json!("1.25"),
+                json!("x"),
+            ],
+            vec![Value::Null, Value::Null, Value::Null, Value::Null, Value::Null],
+        ];
+        finalize_select(&cols, &mut rows);
+        assert_eq!(rows[0][0], json!("9223372036854775807"));
+        assert_eq!(rows[0][1], json!(42));
+        assert_eq!(rows[0][2], json!("18446744073709551615"));
+        assert_eq!(rows[0][3], json!("1.25"));
+        assert_eq!(rows[0][4], json!("x"));
+        assert_eq!(rows[1], vec![Value::Null; 5]);
     }
 }
