@@ -2,6 +2,29 @@
 
 /* ============ 执行引擎（前端模拟） ============ */
 var runTimer = null;
+if (typeof state !== 'undefined' && state) state.resolving = !!state.resolving;
+/* Run/Explain 在途（异步解析目标 + 执行）期间禁用入口按钮：state.resolving 覆盖 resolveRunTarget 等待期，state.running 覆盖执行期 */
+function syncRunControls() {
+  var busy = !!state.running || !!state.resolving;
+  var kind = currentDriverKind();
+  document.querySelectorAll('[data-cmd="runQuery"]').forEach(function (el) { el.disabled = busy; });
+  document.querySelectorAll('[data-cmd="explainQuery"]').forEach(function (el) { el.disabled = busy || !can(kind, 'query.explain'); });
+  var stopBtn = document.getElementById('btnStop');
+  if (stopBtn) stopBtn.disabled = !state.running || !can(kind, 'query.cancel');
+}
+/* 发起时快照：tab、连接条目、命名空间绑定。异步解析恢复后必须仍是同一 tab 且仍 active、未 busy、连接未变，否则丢弃 */
+function runOriginSnapshot() {
+  var tab = activeTab();
+  var en = activeConn();
+  return { tab: tab, en: en, db: String((tab && tab.db) || ''), dsId: String((tab && tab.dsId !== undefined && tab.dsId !== null) ? tab.dsId : '') };
+}
+function runOriginValid(snap) {
+  var tab = snap && snap.tab;
+  if (!tab || state.tabs.indexOf(tab) < 0 || activeTab() !== tab) return false;
+  if (state.running || state.txBusy) return false;
+  if (activeConn() !== snap.en) return false;
+  return String(tab.db || '') === snap.db && String((tab.dsId !== undefined && tab.dsId !== null) ? tab.dsId : '') === snap.dsId;
+}
 /* 新建库/新建表或数据源模态打开（含 DDL 在途）时，全局快捷键与 runQuery 一律不触发后台控制台 SQL */
 function anyModalOpen() {
   var ds = document.getElementById('dsMask'), dm = document.getElementById('ddlMask'), am = document.getElementById('alterMask');
@@ -10,69 +33,87 @@ function anyModalOpen() {
 async function runQuery() {
   if (anyModalOpen()) return;
   if (!requireConsoleTab()) return;
-  if (state.running) return;
+  if (state.running || state.resolving) return;
   if (!activeTab()) { WB.toast('没有控制台，先新建查询控制台', 'info'); return; }
-  var target = await resolveRunTarget();
-  if (!target) { if (!resolveRunTarget._toasted) WB.toast('当前没有可执行的 SQL 语句', 'info', 2400); return; }
-  execConsoleSql(target, false);
+  var snap = runOriginSnapshot();
+  state.resolving = true;
+  syncRunControls();
+  try {
+    var target = await resolveRunTarget();
+    if (!runOriginValid(snap)) return;
+    if (!target) { if (!resolveRunTarget._toasted) WB.toast('当前没有可执行的 SQL 语句', 'info', 2400); return; }
+    execConsoleSql(target, false);
+  } finally {
+    state.resolving = false;
+    syncRunControls();
+  }
 }
 /* Explain：真实模式调后端 explain_query（单条语句；独立只读短会话，不触碰手动事务）；不再改写 SQL 加 EXPLAIN 前缀。
    预览模式仅用旧 JS 模拟切分（preview only）。一次只允许一条可执行语句，多语句直接拒绝。 */
 async function explainQuery() {
   if (anyModalOpen()) return;
   if (!requireConsoleTab()) return;
-  if (state.running) return;
+  if (state.running || state.resolving) return;
   if (!activeTab()) { WB.toast('没有控制台，先新建查询控制台', 'info'); return; }
   if (!requireCap(currentDriverKind(), 'query.explain', '执行计划（EXPLAIN）')) return;
-  var target = await resolveRunTarget();
-  if (!target) { if (!resolveRunTarget._toasted) WB.toast('当前没有可执行的 SQL 语句', 'info', 2400); return; }
-  if (!REAL_MODE) {
-    /* preview only：浏览器预览的模拟计划 */
-    var pstmts = splitSqlStatements(target);
-    if (pstmts.length > 1) { WB.toast('解释执行计划一次只能执行一条语句', 'info', 2800); return; }
-    if (!pstmts.length) { WB.toast('当前没有可执行的 SQL 语句', 'info', 2400); return; }
-    execConsoleSql(target, true);
-    return;
+  var snap = runOriginSnapshot();
+  var tab = snap.tab, en = snap.en;
+  state.resolving = true;
+  syncRunControls();
+  try {
+    var target = await resolveRunTarget();
+    if (!runOriginValid(snap)) return;
+    if (!target) { if (!resolveRunTarget._toasted) WB.toast('当前没有可执行的 SQL 语句', 'info', 2400); return; }
+    if (!REAL_MODE) {
+      /* preview only：浏览器预览的模拟计划 */
+      var pstmts = splitSqlStatements(target);
+      if (pstmts.length > 1) { WB.toast('解释执行计划一次只能执行一条语句', 'info', 2800); return; }
+      if (!pstmts.length) { WB.toast('当前没有可执行的 SQL 语句', 'info', 2400); return; }
+      execConsoleSql(target, true);
+      return;
+    }
+    if (state.txBusy) { WB.toast('事务操作进行中，请稍候', 'info', 2200); return; }
+    if (!en) {
+      setBand('warning', '未连接', ['尚无数据源'], true);
+      setCheck('warn', '请先创建数据源');
+      WB.toast('请先新建数据源：左上角 ＋ → 数据源', 'danger', 4200);
+      return;
+    }
+    var conn = connOfEntry(en), dk = conn.kind;
+    var defDb = snap.db;
+    var stmts;
+    try { stmts = await api.splitSql(dk, target); } catch (e) {
+      if (!runOriginValid(snap)) return;
+      WB.toast('解析 SQL 失败：' + shortErr(errText(e)), 'danger', 4200);
+      return;
+    }
+    if (!runOriginValid(snap)) return;
+    if (!stmts || !stmts.length) { WB.toast('当前没有可执行的 SQL 语句', 'info', 2400); return; }
+    if (stmts.length > 1) { WB.toast('解释执行计划一次只能执行一条语句', 'info', 2800); return; }
+    recordQueryHistory(target);
+    state.running = true;
+    state.cancelling = false;
+    state.runConn = conn;
+    btnRun.classList.add('is-running');
+    syncRunControls();
+    setBand('warning', '正在生成执行计划…', ['等待结果'], true);
+    paneOut.innerHTML = '';
+    api.explainQuery(conn, stmts[0].text, defDb).then(function (res) {
+      if (state.cancelling) { realStopped(); return; }
+      if (activeTab() !== tab) return;
+      renderRealResults(res && typeof res === 'object' ? [res] : [], true);
+    }).catch(function (e) {
+      var msg = String(e);
+      if (state.cancelling) { realStopped(); return; }
+      if (activeTab() !== tab) { notify('err', '执行计划生成失败', tabText(tab) + ' · ' + msg.split('\n')[0]); return; }
+      runRealFail(msg);
+    }).finally(function () {
+      state.cancelling = false; state.runConn = null; stopRunUI(); updateSbTx();
+    });
+  } finally {
+    state.resolving = false;
+    syncRunControls();
   }
-  if (state.txBusy) { WB.toast('事务操作进行中，请稍候', 'info', 2200); return; }
-  var tab = activeTab();
-  var en = activeConn();
-  if (!en) {
-    setBand('warning', '未连接', ['尚无数据源'], true);
-    setCheck('warn', '请先创建数据源');
-    WB.toast('请先新建数据源：左上角 ＋ → 数据源', 'danger', 4200);
-    return;
-  }
-  var conn = connOfEntry(en), dk = conn.kind;
-  var defDb = (tab && tab.db) ? tab.db : '';
-  var stmts;
-  try { stmts = await api.splitSql(dk, target); } catch (e) {
-    WB.toast('解析 SQL 失败：' + shortErr(errText(e)), 'danger', 4200);
-    return;
-  }
-  if (!stmts || !stmts.length) { WB.toast('当前没有可执行的 SQL 语句', 'info', 2400); return; }
-  if (stmts.length > 1) { WB.toast('解释执行计划一次只能执行一条语句', 'info', 2800); return; }
-  recordQueryHistory(target);
-  state.running = true;
-  state.cancelling = false;
-  state.runConn = conn;
-  btnRun.classList.add('is-running');
-  btnRun.disabled = true;
-  btnStop.disabled = !can(dk, 'query.cancel');
-  setBand('warning', '正在生成执行计划…', ['等待结果'], true);
-  paneOut.innerHTML = '';
-  api.explainQuery(conn, stmts[0].text, defDb).then(function (res) {
-    if (state.cancelling) { realStopped(); return; }
-    if (activeTab() !== tab) return;
-    renderRealResults(res && typeof res === 'object' ? [res] : [], true);
-  }).catch(function (e) {
-    var msg = String(e);
-    if (state.cancelling) { realStopped(); return; }
-    if (activeTab() !== tab) { notify('err', '执行计划生成失败', tabText(tab) + ' · ' + msg.split('\n')[0]); return; }
-    runRealFail(msg);
-  }).finally(function () {
-    state.cancelling = false; state.runConn = null; stopRunUI(); updateSbTx();
-  });
 }
 /* runQuery 与 explainQuery 共用：按真实/模拟模式分流；R6 历史只在真正执行前记录（校验通过后）。 */
 function execConsoleSql(sql, explain) {
@@ -88,8 +129,7 @@ function execConsoleSql(sql, explain) {
   if (!roRejected) recordQueryHistory(sql);
   state.running = true;
   btnRun.classList.add('is-running');
-  btnRun.disabled = true;
-  btnStop.disabled = !can(currentDriverKind(), 'query.cancel');
+  syncRunControls();
   setBand('warning', '正在执行…', ['等待结果'], true);
   paneOut.innerHTML = '';
   runTimer = setTimeout(function () { finishRun(sql, explain === true); }, 220);
@@ -99,8 +139,7 @@ function stopRunUI() {
   state.running = false;
   if (runTimer) { clearTimeout(runTimer); runTimer = null; }
   btnRun.classList.remove('is-running');
-  btnRun.disabled = false;
-  btnStop.disabled = true;
+  syncRunControls();
 }
 
 /* preview only：浏览器预览模拟查询的表名提取 */
@@ -429,8 +468,7 @@ function runReal(sql) {
   state.cancelling = false;
   state.runConn = conn;
   btnRun.classList.add('is-running');
-  btnRun.disabled = true;
-  btnStop.disabled = !can(connKind, 'query.cancel');
+  syncRunControls();
   setBand('warning', '正在执行…', ['等待结果'], true);
   paneOut.innerHTML = '';
   var p, txAborted = false, txSid = null;

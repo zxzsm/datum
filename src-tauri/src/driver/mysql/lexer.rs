@@ -283,6 +283,8 @@ pub(crate) fn explain_sql(input: &str) -> Result<String, String> {
         Err(()) => Err("不支持以可执行注释开头的语句".into()),
         Ok(kw) if kw.is_empty() => Err("没有可执行的 SQL：请输入要解释的语句".into()),
         Ok(kw) if kw == "EXPLAIN" => Err("该语句已是 EXPLAIN，不能重复解释".into()),
+        // 通用红线：驱动永不生成 EXPLAIN ANALYZE（新版 MySQL 的 EXPLAIN ANALYZE <DML> 会真实执行写语句）
+        Ok(kw) if kw == "ANALYZE" => Err("不支持 EXPLAIN ANALYZE：解释执行不会真实执行语句".into()),
         Ok(_) => Ok(format!("EXPLAIN {}", stmt)),
     }
 }
@@ -587,6 +589,9 @@ mod tests {
             "SELECT 1; DROP TABLE t",
             "EXPLAIN SELECT 1",
             "  explain select 1",
+            "ANALYZE DELETE FROM t",
+            "  analyze delete from t",
+            "/* lead */ ANALYZE DELETE FROM t",
             "/* lead */ EXPLAIN SELECT 1",
             "-- note\nEXPLAIN SELECT 1",
             "SELECT 1; -- trailing comment",
@@ -599,6 +604,10 @@ mod tests {
         assert_eq!(
             explain_sql("EXPLAIN SELECT 1").unwrap_err(),
             "该语句已是 EXPLAIN，不能重复解释"
+        );
+        assert_eq!(
+            explain_sql("ANALYZE DELETE FROM t").unwrap_err(),
+            "不支持 EXPLAIN ANALYZE：解释执行不会真实执行语句"
         );
         assert_eq!(
             explain_sql("SELECT 1; SELECT 2").unwrap_err(),

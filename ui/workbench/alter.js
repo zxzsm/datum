@@ -41,6 +41,9 @@ function buildAlterOps() {
       var name = String(r.name || '').trim();
       if (!name) return;
       var np = String(r.params || '').replace(/\s+/g, '');
+      var addTd = alterTypeDef(r.ty);
+      /* 新类型声明 params:'none' 时忽略残留参数（TEXT(100) 等非法类型不应被组装） */
+      if (addTd && addTd.params === 'none') np = '';
       var addOp = { op: 'add', name: name, ty: String(r.ty || ''), nullable: !!r.nullable, default: r.defOn ? String(r.defVal) : null };
       if (np) addOp.params = np;
       ops.push(addOp);
@@ -50,6 +53,9 @@ function buildAlterOps() {
     var rename = String(r.newName == null ? '' : r.newName).trim() || r.name;
     var tyChanged = r.ty !== ALTER_ORIG;
     var params = String(r.params || '').replace(/\s+/g, '');
+    var modTd = tyChanged ? alterTypeDef(r.ty) : null;
+    /* __orig__ 保留原类型路径不适用；新类型 params:'none' 时忽略残留参数（防御性双保险） */
+    if (modTd && modTd.params === 'none') params = '';
     var locked = r.auto || r.generated; /* 自增/生成列的可空性与默认值由后端保留原值 */
     var targetDef = locked ? r.origDef : (r.defOn ? String(r.defVal) : null);
     var nullable = locked ? r.origNullable : !!r.nullable;
@@ -275,6 +281,7 @@ if (alterMask) {
       var caps = alter.caps || {};
       var td = origSel ? null : alterTypeDef(r.ty);
       var pNone = !!(td && td.params === 'none');
+      if (!origSel && pNone) { r.params = ''; if (p) p.value = ''; }
       if (p) {
         p.disabled = r.drop || r.generated || !caps.changeType || (r.isNew && !caps.add) || (!origSel && pNone);
         p.placeholder = origSel ? '留空保留原类型；可改参数的类型才可填' : (pNone ? '—' : ((td && td.placeholder) ? String(td.placeholder) : '可选'));

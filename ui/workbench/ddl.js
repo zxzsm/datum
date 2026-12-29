@@ -93,7 +93,9 @@ function ddlTableSpec() {
     var name = String(c.name || '').trim();
     var col = { name: name, ty: String(c.ty || '') };
     var params = String(c.params || '').replace(/\s+/g, '');
-    if (params) col.params = params;
+    var td = ddlTypeDef(c.ty);
+    /* 防御性双保险：params:'none' 的类型即使状态里残留 params 也绝不发送（如 TEXT(100) 非法） */
+    if (params && !(td && td.params === 'none')) col.params = params;
     col.autoIncrement = !!c.auto;
     col.notNull = !!(!c.nullable || c.pk || c.auto);
     var def = String(c.def || '').trim();
@@ -324,7 +326,12 @@ if (ddlMask) {
     var k = el.dataset.k;
     if (el.tagName === 'SELECT') {
       c[k] = el.value;
-      if (k === 'ty') { var td = ddlTypeDef(c.ty); if (c.auto && !(td && td.autoIncrement)) c.auto = false; }
+      if (k === 'ty') {
+        var td = ddlTypeDef(c.ty);
+        /* 切到不可带参数的类型时同步清空状态；随后 renderDdlCols 重建行，禁用输入框的 value 也随之为空 */
+        if (td && td.params === 'none') c.params = '';
+        if (c.auto && !(td && td.autoIncrement)) c.auto = false;
+      }
     } else if (el.type === 'checkbox') {
       c[k] = el.checked;
       if (k === 'pk') { if (c.pk) c.nullable = false; else c.auto = false; }
