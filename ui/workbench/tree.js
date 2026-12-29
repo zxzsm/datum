@@ -75,10 +75,13 @@ function realColumnNodes(tableNode, cs) {
     return { id: 'col-' + tableNode.dsId + '-' + tableNode.namespace + '-' + tableNode.label + '-' + c.name, kind: 'column', dsId: tableNode.dsId, driverKind: tableNode.driverKind, conn: tableNode.conn, namespace: tableNode.namespace, table: tableNode.label, label: c.name, type: c.ty, pk: !!c.pk, uq: !!c.uq, children: null };
   });
 }
-function ensureChildren(n, done) {
+function ensureChildren(n, done, silent) {
   if (!n.lazy) { if (done) done(); return; }
   var lazy = n.lazy;
-  function fail(e) { n.lazy = null; n.children = []; reindexTree(); WB.toast((lazy === 'tables' ? '加载表' : '加载列') + '失败：' + e, 'danger', 4200); if (done) done(); }
+  function fail(e) {
+    if (silent) { if (done) done(e); return; }
+    n.lazy = null; n.children = []; reindexTree(); WB.toast((lazy === 'tables' ? '加载表' : '加载列') + '失败：' + e, 'danger', 4200); if (done) done();
+  }
   if (lazy === 'tables') {
     api.listTables(n.conn, n.namespace).then(function (ts) {
       n.children = (ts || []).map(function (t) { return realTableNode(n, t); });

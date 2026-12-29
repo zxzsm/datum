@@ -7,7 +7,7 @@
 ## 功能
 
 - **数据源与对象树**：多数据源管理（新建/编辑/复制/删除/测试连接，字段、类型与默认值完全由 `list_drivers` 描述符驱动）；对象树按 数据源 → 命名空间 → 表 → 列 懒加载，支持右键刷新、递归刷新与进度显示。MySQL 显示服务器上的用户数据库（隐藏 `information_schema/mysql/performance_schema/sys`）；PostgreSQL 一个数据源绑定一个 database，树中显示该库内非系统 schema（过滤 `pg_*` / `information_schema`）。
-- **SQL 控制台**：Monaco 高亮与补全（词表与标识符引用符来自驱动描述符）、格式化、行注释；执行选中 SQL 或光标所在语句，多条语句经驱动词法切分并分页签展示多个结果集；`EXPLAIN`、停止执行（MySQL `KILL QUERY` / PostgreSQL `pg_cancel_backend`）、查询历史（20 条）、保存 `.sql`。
+- **SQL 控制台**：Monaco 高亮与补全（词表与标识符引用符来自驱动描述符）、格式化、行注释；执行选中 SQL 或光标所在语句，多条语句经驱动词法切分并分页签展示多个结果集；表名/表别名（`a.`）可补全列名并支持 `a.*` 展开为列清单；`EXPLAIN`、停止执行（MySQL `KILL QUERY` / PostgreSQL `pg_cancel_backend`）、查询历史（20 条）、保存 `.sql`。
 - **事务**：每个控制台独立选择自动提交 / 手动 / 只读。手动事务使用独占连接，支持提交与回滚，禁用 DDL 与会隐式提交的语句；只读模式仅放行查询并强制回滚。页面刷新或重启时后端会回滚遗留手动事务、释放行锁。
 - **表数据**：分页（50/100/200/500 行）、手填 `WHERE` / `ORDER BY`、列头排序、结构化列筛选（`colFilters`）与排序（`sort`）；行内编辑、加行、删行、设为 NULL，提交/回滚整批修改。视图、无主键表、二进制主键表只读；二进制列只读展示（MySQL `0x…` / `0b…` / WKT；PostgreSQL `bytea` 为 `\x…` 十六进制），生成列不可编辑。
 - **新建与改表**：表单化新建命名空间 / 表（`ddl.types` 与 `ddl.databaseFields` 来自驱动描述符；MySQL 为 `CREATE DATABASE`，PostgreSQL 为 `CREATE SCHEMA`）；表数据工具条「改表」支持列级操作（新增、删除、修改列名/类型/可空/默认值），预览由后端 dry-run 校验生成、确认后执行；MySQL 保留注释、字符集/排序规则、`ON UPDATE`、`AUTO_INCREMENT`、生成列等原属性，PostgreSQL 多语句 ALTER 由驱动内部单事务执行。

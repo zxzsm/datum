@@ -322,15 +322,335 @@ function initMonaco() {
 
 /* ============ SQL 提示（dsId+namespace 感知，数据来自树；不按同名库跨源匹配）============ */
 function findNamespaceNode(dsId, ns) {
-  var hit = null;
+  var hit = null, ciHit = null;
   (function walk(nodes) {
-    nodes.forEach(function (n) {
+    (nodes || []).forEach(function (n) {
       if (hit) return;
       if (n.kind === 'namespace' && (n.namespace || n.label) === ns && (!dsId || String(n.dsId || '') === String(dsId))) { hit = n; return; }
+      if (n.kind === 'namespace' && !ciHit && String(n.namespace || n.label || '').toLowerCase() === String(ns == null ? '' : ns).toLowerCase() && (!dsId || String(n.dsId || '') === String(dsId))) { ciHit = n; }
       if (n.children) walk(n.children);
     });
   })(TREE);
+  return hit || ciHit;
+}
+function sqlUnquoteIdent(raw) {
+  raw = String(raw || '');
+  var q = raw.charAt(0);
+  if (raw.length >= 2 && (q === '"' || q === '`') && raw.charAt(raw.length - 1) === q) return raw.slice(1, -1).split(q + q).join(q);
+  return raw;
+}
+function sqlCiEq(a, b) { return String(a == null ? '' : a).toLowerCase() === String(b == null ? '' : b).toLowerCase(); }
+
+/* 轻量 SQL 词法：只为补全解析 FROM/JOIN 别名与表引用；跳过字符串/注释/美元引用，保留引号标识符与字符偏移 */
+function sqlTokenize(s) {
+  s = String(s == null ? '' : s);
+  var toks = [], i = 0, n = s.length, inLiteral = false;
+  function identStart(c) { var k = c.charCodeAt(0); return c === '_' || c === '$' || (k >= 65 && k <= 90) || (k >= 97 && k <= 122) || k > 127; }
+  function identPart(c) { var k = c.charCodeAt(0); return identStart(c) || (k >= 48 && k <= 57); }
+  while (i < n) {
+    var c = s.charAt(i);
+    if (isSqlWs(c)) { i++; continue; }
+    if (c === '-' && s.charAt(i + 1) === '-' && isDashComment(s, i)) {
+      i += 2; while (i < n && s.charAt(i) !== '\n') i++;
+      if (i >= n) inLiteral = true;
+      continue;
+    }
+    if (c === '#') {
+      i++; while (i < n && s.charAt(i) !== '\n') i++;
+      if (i >= n) inLiteral = true;
+      continue;
+    }
+    if (c === '/' && s.charAt(i + 1) === '*') {
+      i += 2;
+      var bClosed = false;
+      while (i < n) { if (s.charAt(i) === '*' && s.charAt(i + 1) === '/') { i += 2; bClosed = true; break; } i++; }
+      if (!bClosed) { inLiteral = true; i = n; }
+      continue;
+    }
+    if (c === "'") {
+      i++;
+      var sClosed = false;
+      while (i < n) {
+        var sc = s.charAt(i);
+        if (sc === '\\') { i += 2; continue; }
+        if (sc === "'") { if (s.charAt(i + 1) === "'") { i += 2; continue; } i++; sClosed = true; break; }
+        i++;
+      }
+      if (!sClosed) { inLiteral = true; i = n; }
+      continue;
+    }
+    if (c === '"' || c === '`') {
+      var q = c, start = i, qClosed = false;
+      i++;
+      while (i < n) {
+        if (s.charAt(i) === q) { if (s.charAt(i + 1) === q) { i += 2; continue; } i++; qClosed = true; break; }
+        i++;
+      }
+      if (!qClosed) { inLiteral = true; i = n; continue; }
+      toks.push({ type: 'ident', v: s.slice(start + 1, i - 1).split(q + q).join(q), raw: s.slice(start, i), start: start, end: i });
+      continue;
+    }
+    if (c === '$') {
+      var dm = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(s.slice(i));
+      if (dm) {
+        var tag = dm[0], endTag = s.indexOf(tag, i + tag.length);
+        if (endTag < 0) { inLiteral = true; i = n; } else { i = endTag + tag.length; }
+        continue;
+      }
+    }
+    if (c >= '0' && c <= '9') {
+      var ns0 = i; i++;
+      while (i < n && /[0-9A-Za-z_.]/.test(s.charAt(i))) i++;
+      toks.push({ type: 'num', v: s.slice(ns0, i), start: ns0, end: i });
+      continue;
+    }
+    if (identStart(c)) {
+      var ws0 = i; i++;
+      while (i < n && identPart(s.charAt(i))) i++;
+      toks.push({ type: 'word', v: s.slice(ws0, i), start: ws0, end: i });
+      continue;
+    }
+    toks.push({ type: 'punct', v: c, start: i, end: i + 1 });
+    i++;
+  }
+  return { tokens: toks, inLiteral: inLiteral };
+}
+var SQL_NOT_ALIAS = (function (list) { var o = {}; list.split(' ').forEach(function (w) { o[w] = 1; }); return o; })('WHERE GROUP ORDER HAVING LIMIT OFFSET UNION INTERSECT EXCEPT JOIN INNER LEFT RIGHT FULL OUTER CROSS NATURAL STRAIGHT_JOIN ON USING SET VALUES SELECT FROM FOR LOCK WINDOW FETCH RETURNING INTO DUPLICATE UPDATE DELETE INSERT PARTITION USE FORCE IGNORE INDEX KEY AS ASC DESC AND OR NOT NULL IS IN LIKE BETWEEN EXISTS CASE WHEN THEN ELSE END DISTINCT ALL ANY SOME WITH RECURSIVE LATERAL OVER');
+var SQL_FROM_END = (function (list) { var o = {}; list.split(' ').forEach(function (w) { o[w] = 1; }); return o; })('WHERE GROUP ORDER HAVING LIMIT OFFSET UNION INTERSECT EXCEPT WINDOW FETCH FOR RETURNING LOCK');
+
+/* 解析当前语句内 FROM/JOIN（含逗号连接、嵌套子查询里的基表）→ [{alias, table, namespace, scope}]；派生别名不产出 */
+function sqlCollectTableRefs(stmtText) {
+  var toks = sqlTokenize(stmtText).tokens, refs = [];
+  function isP(t, c) { return t && t.type === 'punct' && t.v === c; }
+  function isIdentTok(t) { return t && (t.type === 'word' || t.type === 'ident'); }
+  function isReserved(t) { return t && t.type === 'word' && SQL_NOT_ALIAS[t.v.toUpperCase()]; }
+  function matchParen(open) {
+    var depth = 0;
+    for (var k = open; k < toks.length; k++) {
+      if (isP(toks[k], '(')) depth++;
+      else if (isP(toks[k], ')')) { depth--; if (depth === 0) return k; }
+    }
+    return -1;
+  }
+  function charScope(lo, hi) {
+    return { lo: (lo < toks.length && toks[lo]) ? toks[lo].start : stmtText.length, hi: (hi > 0 && toks[hi - 1]) ? toks[hi - 1].end : 0 };
+  }
+  function parseRef(j) {
+    if (j >= toks.length) return { ref: null, next: j };
+    if (isP(toks[j], '(')) {
+      var close = matchParen(j);
+      if (close < 0) return { ref: null, next: toks.length };
+      var nx = close + 1;
+      if (toks[nx] && toks[nx].type === 'word' && toks[nx].v.toUpperCase() === 'AS') nx++;
+      if (isIdentTok(toks[nx]) && !isReserved(toks[nx])) nx++;
+      return { ref: null, next: nx, sub: { lo: j + 1, hi: close } };
+    }
+    if (!isIdentTok(toks[j]) || isReserved(toks[j])) return { ref: null, next: j };
+    var parts = [toks[j].v], k = j + 1;
+    while (isP(toks[k], '.') && isIdentTok(toks[k + 1])) { parts.push(toks[k + 1].v); k += 2; }
+    var table = parts[parts.length - 1], ns = parts.length >= 2 ? parts[parts.length - 2] : '';
+    var next = k, alias = '';
+    if (toks[next] && toks[next].type === 'word' && toks[next].v.toUpperCase() === 'AS') {
+      if (isIdentTok(toks[next + 1]) && !isReserved(toks[next + 1])) { alias = toks[next + 1].v; next += 2; } else next += 1;
+    } else if (isIdentTok(toks[next]) && !isReserved(toks[next])) {
+      alias = toks[next].v; next += 1;
+    }
+    return { ref: { alias: alias, table: table, namespace: ns, scope: null }, next: next };
+  }
+  function scanRefs(lo, hi, allowFrom, scope) {
+    var i = lo;
+    while (i < hi) {
+      var t = toks[i];
+      if (isP(t, '(')) {
+        var close = matchParen(i);
+        if (close < 0 || close >= hi) { i++; continue; }
+        var q = i + 1;
+        while (q < close && isP(toks[q], '(')) q++;
+        var isSub = toks[q] && toks[q].type === 'word' && /^(SELECT|WITH)$/i.test(toks[q].v);
+        if (isSub) scanRefs(i + 1, close, true, charScope(i + 1, close));
+        i = close + 1;
+        continue;
+      }
+      if (allowFrom && t && t.type === 'word') {
+        var up = t.v.toUpperCase();
+        if (up === 'FROM') {
+          var j = i + 1, expecting = true;
+          while (j < hi) {
+            var tt = toks[j];
+            if (expecting) {
+              var r = parseRef(j);
+              if (r.sub) scanRefs(r.sub.lo, r.sub.hi, true, charScope(r.sub.lo, r.sub.hi));
+              if (r.ref) { r.ref.scope = scope; refs.push(r.ref); }
+              if (r.next <= j) { j++; expecting = false; continue; }
+              j = r.next; expecting = false; continue;
+            }
+            if (isP(tt, ',')) { expecting = true; j++; continue; }
+            if (tt && tt.type === 'word') {
+              var tu = tt.v.toUpperCase();
+              if (tu === 'JOIN' || tu === 'STRAIGHT_JOIN') { expecting = true; j++; continue; }
+              if (SQL_FROM_END[tu]) break;
+            }
+            if (isP(tt, '(')) {
+              var cl = matchParen(j);
+              if (cl < 0 || cl >= hi) { j++; continue; }
+              var q2 = j + 1;
+              while (q2 < cl && isP(toks[q2], '(')) q2++;
+              if (toks[q2] && toks[q2].type === 'word' && /^(SELECT|WITH)$/i.test(toks[q2].v)) scanRefs(j + 1, cl, true, charScope(j + 1, cl));
+              j = cl + 1; continue;
+            }
+            j++;
+          }
+          i = j > i ? j : i + 1;
+          continue;
+        }
+        if (up === 'JOIN' || up === 'STRAIGHT_JOIN') {
+          var r2 = parseRef(i + 1);
+          if (r2.sub) scanRefs(r2.sub.lo, r2.sub.hi, true, charScope(r2.sub.lo, r2.sub.hi));
+          if (r2.ref) { r2.ref.scope = scope; refs.push(r2.ref); }
+          i = r2.next > i ? r2.next : i + 1;
+          continue;
+        }
+      }
+      i++;
+    }
+  }
+  scanRefs(0, toks.length, true, { lo: 0, hi: stmtText.length });
+  return refs;
+}
+function sqlPickAliasRef(refs, qualLower, cursorLocal) {
+  var hit = null, best = 0;
+  for (var i = 0; i < refs.length; i++) {
+    var r = refs[i];
+    if (!r.alias || r.alias.toLowerCase() !== qualLower) continue;
+    var sc = r.scope || { lo: 0, hi: Infinity };
+    if (cursorLocal < sc.lo || cursorLocal > sc.hi) continue;
+    var width = sc.hi - sc.lo;
+    if (!hit || width < best) { hit = r; best = width; }
+  }
   return hit;
+}
+function findTableNodeIn(nsNode, table) {
+  var hit = null, ciHit = null, want = String(table || '');
+  function walk(nodes) {
+    (nodes || []).forEach(function (n) {
+      if (hit) return;
+      if (n.kind === 'table') {
+        if (n.label === want) { hit = n; return; }
+        if (!ciHit && sqlCiEq(n.label, want)) ciHit = n;
+        return;
+      }
+      if (n.kind === 'folder' && n.children) walk(n.children);
+    });
+  }
+  if (nsNode) walk(nsNode.children);
+  return hit || ciHit;
+}
+function sqlLoadChildren(n) {
+  return new Promise(function (resolve, reject) {
+    ensureChildren(n, function (err) { if (err) reject(err); else resolve(); }, true);
+  });
+}
+function sqlLoadTargetColumns(dsId, ns, table, conn) {
+  var nsNode = ns ? findNamespaceNode(dsId, ns) : null;
+  if (!nsNode) {
+    if (!REAL_MODE || !conn || !ns || !table) return Promise.resolve(null);
+    return api.listColumns(conn, ns, table).then(function (cs) {
+      var fallbackCols = (cs || []).map(function (c) { return { label: c.name, type: c.ty || '' }; });
+      return fallbackCols.length ? fallbackCols : null;
+    }, function () { return null; });
+  }
+  return sqlLoadChildren(nsNode).then(function () {
+    var tn = findTableNodeIn(nsNode, table);
+    if (!tn) return null;
+    return sqlLoadChildren(tn).then(function () {
+      var cols = [];
+      (tn.children || []).forEach(function (c) { if (c.kind === 'column') cols.push({ label: c.label, type: c.type || '' }); });
+      return cols.length ? cols : null;
+    });
+  }, function () { return null; });
+}
+function sqlResolveColumns(ctx, tab) {
+  var dsId = tab && tab.dsId ? String(tab.dsId) : '';
+  var db = tab && tab.db ? tab.db : (REAL_MODE ? '' : state.schema);
+  var refs = sqlCollectTableRefs(ctx.stmtText);
+  var qLower = String(ctx.qual || '').toLowerCase();
+  var aliasRef = sqlPickAliasRef(refs, qLower, ctx.cursorLocal);
+  var targets = [];
+  if (aliasRef) {
+    targets.push({ ns: aliasRef.namespace || db, table: aliasRef.table });
+  } else {
+    if (db) targets.push({ ns: db, table: ctx.qual });
+    for (var i = 0; i < refs.length; i++) {
+      var r = refs[i];
+      if (r.table.toLowerCase() !== qLower) continue;
+      var ns = r.namespace || db;
+      if (!ns) continue;
+      var dup = false;
+      for (var k = 0; k < targets.length; k++) if (sqlCiEq(targets[k].ns, ns) && sqlCiEq(targets[k].table, r.table)) { dup = true; break; }
+      if (!dup) targets.push({ ns: ns, table: r.table });
+    }
+  }
+  var en = dsId ? dsEntryById(dsId) : null;
+  var fallbackConn = (REAL_MODE && en) ? connOfEntry(en) : null;
+  var p = Promise.resolve(null);
+  targets.forEach(function (t) {
+    p = p.then(function (found) {
+      if (found || !t.ns) return found;
+      return sqlLoadTargetColumns(dsId, t.ns, t.table, fallbackConn);
+    });
+  });
+  return p.then(function (found) { return found || []; });
+}
+function sqlCompletionContext(model, pos) {
+  var full = model.getValue();
+  var selRange = null, selRaw = '', selMatch = null;
+  if (ed && ed.getModel && ed.getModel() === model && ed.getSelection) {
+    var curSel = ed.getSelection();
+    if (curSel && curSel.startLineNumber === curSel.endLineNumber && curSel.startColumn !== curSel.endColumn) {
+      selRange = curSel; selRaw = model.getValueInRange(curSel);
+      selMatch = /^\s*(`[^`]+`|"[^"]+"|[A-Za-z_][\w$]*)\.\s*\*\s*$/.exec(selRaw);
+    }
+  }
+  var selOff = selMatch ? model.getOffsetAt({ lineNumber: selRange.startLineNumber, column: selRange.startColumn }) : null;
+  var offset = selOff != null ? selOff : model.getOffsetAt(pos);
+  var stmts = splitSqlStatements(full);
+  var stmt = locateSqlStatement(stmts, offset, full);
+  if (!stmt) return null;
+  var raw = full.slice(stmt.start, stmt.end), stmtText = stmt.text;
+  var lead = raw.indexOf(stmtText);
+  if (lead < 0) lead = 0;
+  var base = stmt.start + lead;
+  var cursorLocal = Math.max(0, Math.min(stmtText.length, offset - base));
+  if (selMatch) {
+    return { stmtText: stmtText, cursorLocal: cursorLocal, qual: sqlUnquoteIdent(selMatch[1]), rawQual: selMatch[1], mode: 'expand', partial: false, insertRange: selRange };
+  }
+  var tk = sqlTokenize(stmtText.slice(0, cursorLocal));
+  if (tk.inLiteral) return { suppress: true };
+  var ts = tk.tokens;
+  function isP(t, c) { return t && t.type === 'punct' && t.v === c; }
+  function isIdentTok(t) { return t && (t.type === 'word' || t.type === 'ident'); }
+  var last = ts[ts.length - 1];
+  var mode = null, qualTok = null, lastTok = null, partial = false;
+  if (last && isP(last, '*') && ts.length >= 3 && isP(ts[ts.length - 2], '.') && isIdentTok(ts[ts.length - 3])) {
+    mode = 'expand'; qualTok = ts[ts.length - 3]; lastTok = last;
+  } else if (last && isP(last, '.') && ts.length >= 2 && isIdentTok(ts[ts.length - 2])) {
+    mode = 'columns'; qualTok = ts[ts.length - 2]; lastTok = last; partial = false;
+  } else if (last && last.type === 'word' && ts.length >= 3 && isP(ts[ts.length - 2], '.') && isIdentTok(ts[ts.length - 3])) {
+    mode = 'columns'; qualTok = ts[ts.length - 3]; lastTok = last; partial = true;
+  }
+  if (!mode) {
+    if (last && (isP(last, '.') || isP(last, '*'))) return { suppress: true };
+    return null;
+  }
+  var startPos = model.getPositionAt(base + qualTok.start);
+  var endPos = model.getPositionAt(base + lastTok.end);
+  if (startPos.lineNumber !== endPos.lineNumber || endPos.lineNumber !== pos.lineNumber) return { suppress: true };
+  var insertRange = { startLineNumber: startPos.lineNumber, startColumn: startPos.column, endLineNumber: endPos.lineNumber, endColumn: endPos.column };
+  return { stmtText: stmtText, cursorLocal: cursorLocal, qual: qualTok.v, rawQual: stmtText.slice(qualTok.start, qualTok.end), mode: mode, partial: partial, insertRange: insertRange };
+}
+function sqlExpandCompletion(K, ctx, cols, wordRange) {
+  var text = ctx.rawQual + '.' + cols.map(function (c) { return c.label; }).join(', ' + ctx.rawQual + '.');
+  return { label: '* 展开为列清单', kind: K.Snippet, insertText: text, range: wordRange, additionalTextEdits: [{ range: ctx.insertRange, text: '' }], detail: '展开为 ' + cols.length + ' 列' };
 }
 function registerSqlCompletion() {
   var K = monaco.languages.CompletionItemKind;
@@ -342,9 +662,27 @@ function registerSqlCompletion() {
   monaco.languages.registerCompletionItemProvider('sql', {
     triggerCharacters: triggers,
     provideCompletionItems: function (model, pos) {
-      var line = model.getValueInRange({ startLineNumber: pos.lineNumber, startColumn: 1, endLineNumber: pos.lineNumber, endColumn: pos.column });
       var word = model.getWordUntilPosition(pos);
       var range = { startLineNumber: pos.lineNumber, endLineNumber: pos.lineNumber, startColumn: word.startColumn, endColumn: word.endColumn };
+      var ctx = sqlCompletionContext(model, pos);
+      if (ctx && ctx.suppress) return { suggestions: [] };
+      if (ctx) {
+        var curTab = activeTab();
+        if (!curTab || !isConsoleTab(curTab)) return { suggestions: [] };
+        return sqlResolveColumns(ctx, curTab).then(function (cols) {
+          if (!cols || !cols.length) return { suggestions: [] };
+          var items;
+          if (ctx.mode === 'expand') {
+            items = [sqlExpandCompletion(K, ctx, cols, range)];
+          } else {
+            items = cols.map(function (c) {
+              return { label: c.label, kind: K.Field, insertText: c.label, range: range, detail: c.type || '列' };
+            });
+            if (!ctx.partial) items.push(sqlExpandCompletion(K, ctx, cols, range));
+          }
+          return { suggestions: items };
+        }, function () { return { suggestions: [] }; });
+      }
       var items = [];
       function push(label, kind, detail) { items.push({ label: label, kind: kind, insertText: label, range: range, detail: detail }); }
       var tab = activeTab();
@@ -354,25 +692,12 @@ function registerSqlCompletion() {
       var kind = (tab && (tab.driverKind || (tab.conn && tab.conn.kind))) || currentDriverKind();
       var desc = driverOf(kind) || {};
       var edOpts = desc.editor || {};
-      var q = (typeof edOpts.identifierQuote === 'string') ? edOpts.identifierQuote : '';
-      var re;
-      if (q) {
-        var qe = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        re = new RegExp(qe + '?([A-Za-z_][\\w$]*)' + qe + '?\\.\\s*$');
-      } else re = /([A-Za-z_][\w$]*)\.\s*$/;
-      var m = re.exec(line);
-      if (m) {
-        var tn = node ? (node.children || []).filter(function (n) { return n.kind === 'table' && n.label === m[1]; })[0] : null;
-        if (tn) ensureChildren(tn, function () {});
-        if (tn && tn.children) tn.children.forEach(function (c) { push(c.label, K.Field, c.type || '列'); });
-      } else {
-        if (node) ensureChildren(node, function () {});
-        if (node && node.children) node.children.forEach(function (n) { if (n.kind === 'table') push(n.label, K.Class, '表'); });
-        var kws = Array.isArray(edOpts.keywords) ? edOpts.keywords : [];
-        var funs = Array.isArray(edOpts.functions) ? edOpts.functions : [];
-        kws.forEach(function (k) { push(k, K.Keyword, '关键字'); });
-        funs.forEach(function (f) { push(f, K.Function, '函数'); });
-      }
+      if (node) ensureChildren(node, function () {});
+      if (node && node.children) node.children.forEach(function (n) { if (n.kind === 'table') push(n.label, K.Class, '表'); });
+      var kws = Array.isArray(edOpts.keywords) ? edOpts.keywords : [];
+      var funs = Array.isArray(edOpts.functions) ? edOpts.functions : [];
+      kws.forEach(function (k) { push(k, K.Keyword, '关键字'); });
+      funs.forEach(function (f) { push(f, K.Function, '函数'); });
       return { suggestions: items };
     }
   });
